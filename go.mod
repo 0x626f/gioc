@@ -1,3 +1,3 @@
 module github.com/0x626f/gioc
 
-go 1.25.5
+go 1.26.0
