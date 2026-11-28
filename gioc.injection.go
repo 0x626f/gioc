@@ -96,3 +96,8 @@ func (injections Injections) Require(tokens ...Token) {
 		}
 	}
 }
+
+func zero[T any]() T {
+	var z T
+	return z
+}

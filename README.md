@@ -373,3 +373,21 @@ if err := c.Run(); err != nil {
     log.Fatal(err)
 }
 ```
+
+## Package Layout
+
+```text
+github.com/0x626f/gioc
+├── gioc.container.go  # Container, NewContainer, Get
+├── gioc.errors.go  # CircularInjectionError, DependencyError
+├── gioc.graph.go  # dependency-graph depth-first traversal and cycle detection
+├── gioc.injection.go  # Injection, Injections, Inject, Resolve, …
+├── gioc.module.go  # Module, NewModule
+├── gioc.provider.go  # IProvider, ValueProviderInjection, ValueProvider, Factory, …
+├── gioc.token.go  # CreateToken
+└── gioc.types.go  # Token, Tokenized, NewToken, Scope
+```
+
+Tests mirror their production filenames (`<file>_test.go`). Shared fakes live in
+`*.fixtures_test.go`; suites that need live infrastructure use `*.integration_test.go`
+and skip without their environment variables. Agents follow [AGENTS.md](AGENTS.md).

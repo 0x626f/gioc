@@ -6,7 +6,7 @@ import "reflect"
 func CreateToken[T any]() Token {
 	t := reflect.TypeFor[T]()
 
-	if t.Kind() == reflect.Ptr {
+	if t.Kind() == reflect.Pointer {
 		if t.Elem().Kind() != reflect.Struct {
 			panic(invalidTokenType(t.String()))
 		}
@@ -31,9 +31,4 @@ func nameOf(value any) string {
 		return "<nil>"
 	}
 	return t.String()
-}
-
-func zero[T any]() T {
-	var z T
-	return z
 }
