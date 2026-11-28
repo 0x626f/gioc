@@ -1,8 +1,11 @@
 package gioc
 
-import "testing"
+import (
+	"slices"
+	"testing"
+)
 
-func TestModule_ProvideAndLookup(t *testing.T) {
+func TestModuleProvideAndLookup(t *testing.T) {
 	mod := NewModule("app")
 	p := ValueProvider[*Logger]("", &Logger{Prefix: "app"}, false)
 	mod.Provide(p)
@@ -13,7 +16,7 @@ func TestModule_ProvideAndLookup(t *testing.T) {
 	}
 }
 
-func TestModule_LookupMissing(t *testing.T) {
+func TestModuleLookupMissing(t *testing.T) {
 	mod := NewModule("app")
 	found := mod.lookup("NonExistent")
 	if found != nil {
@@ -21,7 +24,7 @@ func TestModule_LookupMissing(t *testing.T) {
 	}
 }
 
-func TestModule_ImportLookup(t *testing.T) {
+func TestModuleImportLookup(t *testing.T) {
 	infra := NewModule("infra")
 	p := ValueProvider[*Database]("", &Database{DSN: "pg"}, true)
 	infra.Provide(p)
@@ -35,7 +38,7 @@ func TestModule_ImportLookup(t *testing.T) {
 	}
 }
 
-func TestModule_ImportChainDoesNotTransit(t *testing.T) {
+func TestModuleImportChainDoesNotTransit(t *testing.T) {
 	c := NewModule("C")
 	c.Provide(ValueProvider[*Cache]("", &Cache{Addr: "redis"}, true))
 
@@ -45,13 +48,13 @@ func TestModule_ImportChainDoesNotTransit(t *testing.T) {
 	a := NewModule("A")
 	a.Import(b)
 
-	found := a.lookup(CreateToken[Cache]())
+	found := a.lookup(CreateToken[*Cache]())
 	if found != nil {
 		t.Fatal("transitive import should NOT expose providers (only direct imports)")
 	}
 }
 
-func TestModule_MultipleImports(t *testing.T) {
+func TestModuleHidesNonExportedProvidersOfEveryImport(t *testing.T) {
 	m1 := NewModule("m1")
 	m1.Provide(ValueProvider[*Logger]("", &Logger{Prefix: "m1"}, false))
 
@@ -61,15 +64,15 @@ func TestModule_MultipleImports(t *testing.T) {
 	app := NewModule("app")
 	app.Import(m1, m2)
 
-	if app.lookup(CreateToken[Logger]()) != nil {
+	if app.lookup(CreateToken[*Logger]()) != nil {
 		t.Fatal("should not find Logger from m1")
 	}
-	if app.lookup(CreateToken[Database]()) != nil {
+	if app.lookup(CreateToken[*Database]()) != nil {
 		t.Fatal("should not find Database from m2")
 	}
 }
 
-func TestModule_OwnProviderShadowsImport(t *testing.T) {
+func TestModuleOwnProviderShadowsImport(t *testing.T) {
 	infra := NewModule("infra")
 	infra.Provide(ValueProvider[*Logger]("", &Logger{Prefix: "infra"}, false))
 
@@ -77,7 +80,7 @@ func TestModule_OwnProviderShadowsImport(t *testing.T) {
 	app.Import(infra)
 	app.Provide(ValueProvider[*Logger]("", &Logger{Prefix: "app-local"}, false))
 
-	found := app.lookup(CreateToken[Logger]())
+	found := app.lookup(CreateToken[*Logger]())
 	if found == nil {
 		t.Fatal("should find provider")
 	}
@@ -89,61 +92,53 @@ func TestModule_OwnProviderShadowsImport(t *testing.T) {
 	}
 }
 
-func TestModule_ProvidersCount(t *testing.T) {
+func TestModuleProvidersKeepRegistrationOrder(t *testing.T) {
 	mod := NewModule("m")
 	mod.Provide(
 		ValueProvider[*Logger]("", &Logger{}, false),
 		ValueProvider[*Database]("", &Database{}, false),
 		ValueProvider[*Cache]("", &Cache{}, false),
 	)
-	if len(mod.providerList()) != 3 {
-		t.Fatalf("expected 3 providers, got %d", len(mod.providerList()))
+
+	var got []Token
+	for _, provider := range mod.providers {
+		got = append(got, provider.Token())
+	}
+	want := []Token{CreateToken[*Logger](), CreateToken[*Database](), CreateToken[*Cache]()}
+	if !slices.Equal(got, want) {
+		t.Fatalf("expected providers %v, got %v", want, got)
 	}
 }
 
-func TestModule_ProvideExportAddsToExports(t *testing.T) {
+func TestModuleDuplicateTokenIsRejected(t *testing.T) {
+	first := ValueProvider[*Logger]("", &Logger{Prefix: "first"}, false)
 	mod := NewModule("m")
-	mod.Provide(ValueProvider[*Logger]("", &Logger{}, true))
-	mod.Provide(ValueProvider[*Database]("", &Database{}, false))
-
-	_, logExported := mod.exports[CreateToken[Logger]()]
-	_, dbExported := mod.exports[CreateToken[Database]()]
-
-	if !logExported {
-		t.Fatal("Logger should be in exports map")
-	}
-	if dbExported {
-		t.Fatal("Database should NOT be in exports map")
-	}
-}
-
-func TestModule_DuplicateTokenOverwrites(t *testing.T) {
-	mod := NewModule("m")
-	mod.Provide(ValueProvider[*Logger]("", &Logger{Prefix: "first"}, false))
+	mod.Provide(first)
 	mod.Provide(ValueProvider[*Logger]("", &Logger{Prefix: "second"}, false))
 
-	found := mod.lookup(CreateToken[Logger]())
-	inj, _ := found.Create(nil)
-	log := inj.Instance.(*Logger)
-	if log.Prefix != "second" {
-		t.Fatalf("last provider should win, got prefix %s", log.Prefix)
+	if found := mod.lookup(CreateToken[*Logger]()); found != first {
+		t.Fatal("the first provider should stay registered")
+	}
+
+	c := NewContainer()
+	c.AddModules(mod)
+	expectError(t, c.Run(), ErrDuplicateProvider)
+}
+
+func TestModuleCollectsEveryRegistrationError(t *testing.T) {
+	mod := NewModule("app").
+		Import(nil).
+		Provide(nil, ValueProvider[*Logger]("", &Logger{}, false), ValueProvider[*Logger]("", &Logger{}, false))
+
+	c := NewContainer()
+	c.AddModules(mod)
+	err := c.Run()
+	for _, target := range []error{ErrNilModule, ErrNilProvider, ErrDuplicateProvider} {
+		expectError(t, err, target)
 	}
 }
 
-func TestModule_DuplicateTokenClearsExportWhenReplacementIsPrivate(t *testing.T) {
-	infra := NewModule("infra")
-	infra.Provide(ValueProvider[*Logger]("", &Logger{Prefix: "public"}, true))
-	infra.Provide(ValueProvider[*Logger]("", &Logger{Prefix: "private"}, false))
-
-	app := NewModule("app")
-	app.Import(infra)
-
-	if found := app.lookup(CreateToken[Logger]()); found != nil {
-		t.Fatal("replacement provider should not inherit the previous export flag")
-	}
-}
-
-func TestModule_ProvideNilReturnsRunError(t *testing.T) {
+func TestModuleProvideNilReturnsRunError(t *testing.T) {
 	mod := NewModule("app")
 	mod.Provide(nil)
 
@@ -152,12 +147,10 @@ func TestModule_ProvideNilReturnsRunError(t *testing.T) {
 		t.Fatalf("unexpected AddModules error: %v", err)
 	}
 
-	if err := c.Run(); err == nil {
-		t.Fatal("expected nil provider registration error")
-	}
+	expectError(t, c.Run(), ErrNilProvider)
 }
 
-func TestModule_SameProviderCannotBeAssignedToMultipleModules(t *testing.T) {
+func TestModuleSameProviderCannotBeAssignedToMultipleModules(t *testing.T) {
 	provider := ValueProvider[*Logger]("", &Logger{Prefix: "shared"}, true)
 
 	first := NewModule("first")
@@ -171,24 +164,16 @@ func TestModule_SameProviderCannotBeAssignedToMultipleModules(t *testing.T) {
 		t.Fatalf("unexpected AddModules error: %v", err)
 	}
 
-	if err := c.Run(); err == nil {
-		t.Fatal("expected provider assignment error")
-	}
-	if provider.AssignedTo() != first {
-		t.Fatal("provider should remain assigned to the original module")
-	}
+	expectError(t, c.Run(), ErrProviderAlreadyAssigned)
 }
 
-func TestModuleSelfImport(t *testing.T) {
+func TestModuleSelfImportIsACycle(t *testing.T) {
 	a := NewModule("A")
 	a.Import(a)
 
 	c := NewContainer()
 	c.AddModules(a)
-	err := c.Run()
-	if err == nil {
-		t.Fatal("expected error for self-importing module")
-	}
+	expectError(t, c.Run(), ErrCircularModule)
 }
 
 // ---------------------------------------------------------------------------
@@ -197,7 +182,7 @@ func TestModuleSelfImport(t *testing.T) {
 // Non-exported providers are hidden even from direct importers.
 // ---------------------------------------------------------------------------
 
-func TestModule_NonExportedProviderNotVisibleViaDirectImport(t *testing.T) {
+func TestModuleNonExportedProviderNotVisibleViaDirectImport(t *testing.T) {
 	infra := NewModule("infra")
 	// Logger is provided but NOT exported (false)
 	infra.Provide(ValueProvider[*Logger]("", &Logger{Prefix: "private"}, false))
@@ -206,8 +191,38 @@ func TestModule_NonExportedProviderNotVisibleViaDirectImport(t *testing.T) {
 	app.Import(infra)
 
 	// module.lookup enforces exports — non-exported provider is NOT accessible
-	found := app.lookup(CreateToken[Logger]())
+	found := app.lookup(CreateToken[*Logger]())
 	if found != nil {
 		t.Fatal("non-exported provider should not be visible to importing module")
+	}
+}
+
+func TestModuleRejectsTypedNilProvider(t *testing.T) {
+	var provider *ValueProviderInjection[*Logger]
+	mod := NewModule("app").Provide(provider)
+
+	c := NewContainer()
+	c.AddModules(mod)
+	expectError(t, c.Run(), ErrNilProvider)
+}
+
+func TestModuleZeroValueAcceptsProviders(t *testing.T) {
+	var mod Module
+	provider := ValueProvider[*Logger]("", &Logger{}, false)
+	mod.Provide(provider)
+
+	if found := mod.lookup(loggerToken); found != provider {
+		t.Fatal("zero Module should register providers")
+	}
+}
+
+func TestModuleRegistrationErrorNamesTheModule(t *testing.T) {
+	mod := NewModule("app").Provide(nil)
+
+	c := NewContainer()
+	c.AddModules(mod)
+	err := c.Run()
+	if want := "gioc: provider is nil in module app"; err == nil || err.Error() != want {
+		t.Fatalf("expected %q, got %v", want, err)
 	}
 }

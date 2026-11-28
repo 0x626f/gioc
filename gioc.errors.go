@@ -2,110 +2,90 @@ package gioc
 
 import (
 	"fmt"
+	"reflect"
 	"strings"
 )
 
-const (
-	circularModuleErrorRoot     = "module"
-	circularDependencyErrorRoot = "dependency"
-)
-
-// CircularInjectionError reports a module or provider cycle.
+// CircularInjectionError reports a module import cycle or a provider
+// dependency cycle. It unwraps to ErrCircularModule or ErrCircularDependency.
 type CircularInjectionError struct {
-	root string
+	kind error
 
-	// Tokens is the cycle path.
+	// Tokens is the cycle, starting and ending with the same node.
 	Tokens []Token
 }
 
-func circularModuleInjection(sequence ...Token) *CircularInjectionError {
-	return &CircularInjectionError{
-		root:   circularModuleErrorRoot,
-		Tokens: sequence,
-	}
+func circularModule(tokens []Token) error {
+	return &CircularInjectionError{kind: ErrCircularModule, Tokens: tokens}
 }
 
-func circularDependencyInjection(sequence ...Token) *CircularInjectionError {
-	return &CircularInjectionError{
-		root:   circularDependencyErrorRoot,
-		Tokens: sequence,
-	}
+func circularDependency(tokens []Token) error {
+	return &CircularInjectionError{kind: ErrCircularDependency, Tokens: tokens}
 }
 
-// Error returns the formatted cycle error.
+// Error returns the formatted cycle.
 func (err *CircularInjectionError) Error() string {
-	return fmt.Sprintf("circular %s injection error: %s ", err.root, strings.Join(err.Tokens, " -> "))
+	return err.kind.Error() + ": " + strings.Join(err.Tokens, " -> ")
 }
 
-// DependencyError reports an invalid or missing dependency.
-type DependencyError struct {
-	reason string
+// Unwrap returns ErrCircularModule or ErrCircularDependency.
+func (err *CircularInjectionError) Unwrap() error {
+	return err.kind
 }
 
-func invalidTokenType(provided string) *DependencyError {
-	return &DependencyError{
-		reason: fmt.Sprintf("token can't be derived from type: %s", provided),
+func invalidTokenType(provided reflect.Type) error {
+	return fmt.Errorf("%w: %v", ErrInvalidTokenType, provided)
+}
+
+func inModule(token Token, err error) error {
+	return fmt.Errorf("%w in module %s", err, token)
+}
+
+func unknownModule(token Token) error {
+	return fmt.Errorf("%w: %s", ErrUnknownModule, token)
+}
+
+func runFailed(err error) error {
+	return fmt.Errorf("%w: %w", ErrContainerNotReady, err)
+}
+
+func duplicateModule(token Token) error {
+	return fmt.Errorf("%w: %s", ErrDuplicateModule, token)
+}
+
+func duplicateProvider(token Token) error {
+	return fmt.Errorf("%w: %s", ErrDuplicateProvider, token)
+}
+
+func providerAlreadyAssigned(token Token, current *Module, next *Module) error {
+	return fmt.Errorf("%w: %s is in modules %s and %s", ErrProviderAlreadyAssigned, token, current.token, next.token)
+}
+
+func missingDependency(module *Module, provider IProvider, dependency Token) error {
+	return fmt.Errorf("%w: %s requires %s, which is not visible from module %s", ErrMissingDependency, provider.Token(), dependency, module.token)
+}
+
+func missingConstructor(token Token) error {
+	return fmt.Errorf("%w: %s", ErrMissingConstructor, token)
+}
+
+func constructionFailed(token Token, err error) error {
+	return fmt.Errorf("gioc: create %s: %w", token, err)
+}
+
+func nilInjectionFrom(token Token) error {
+	return fmt.Errorf("%w: provider %s created no injection", ErrNilInjection, token)
+}
+
+func providerNotFound(token Token, modules []*Module) error {
+	tokens := make([]string, 0, len(modules))
+	for _, module := range modules {
+		tokens = append(tokens, module.token)
 	}
+	return fmt.Errorf("%w: %s in modules [%s]", ErrProviderNotFound, token, strings.Join(tokens, " "))
 }
 
-func missingDependency(provider IProvider, dependency Token) *DependencyError {
-	return &DependencyError{
-		reason: fmt.Sprintf(
-			"%s is not observed on module %s for %s. validate injections: %s",
-			dependency, provider.AssignedTo().Token(), provider.Token(), strings.ReplaceAll(strings.Join(provider.Injections(), ","), dependency, "?"),
-		),
-	}
-}
-
-func invalidInjectionType[T any](token Token, value any) *DependencyError {
-	return &DependencyError{
-		reason: fmt.Sprintf("couldn't cast %s to type %s as it has type %s", token, name[T](), nameOf(value)),
-	}
-}
-
-func nilInjection() *DependencyError {
-	return &DependencyError{
-		reason: "injection is nil",
-	}
-}
-
-func nilModule() *DependencyError {
-	return &DependencyError{
-		reason: "module is nil",
-	}
-}
-
-func nilProvider() *DependencyError {
-	return &DependencyError{
-		reason: "provider is nil",
-	}
-}
-
-func providerAlreadyAssigned(token Token, current Token, next Token) *DependencyError {
-	return &DependencyError{
-		reason: fmt.Sprintf("provider %s is already assigned to module %s and cannot be assigned to module %s", token, current, next),
-	}
-}
-
-func moduleRegistrationClosed() *DependencyError {
-	return &DependencyError{
-		reason: "modules cannot be added after Run has been called",
-	}
-}
-
-func containerNotReady() *DependencyError {
-	return &DependencyError{
-		reason: "container must Run successfully before Resolve can be called",
-	}
-}
-
-func duplicateModuleToken(token Token) *DependencyError {
-	return &DependencyError{
-		reason: fmt.Sprintf("module token %s is registered more than once", token),
-	}
-}
-
-func injectionScope(injections []*Injection) string {
+func missingInjection(token Token, injections Injections) error {
 	tokens := make([]string, 0, len(injections))
 	for _, injection := range injections {
 		if injection == nil {
@@ -114,22 +94,9 @@ func injectionScope(injections []*Injection) string {
 		}
 		tokens = append(tokens, injection.Token)
 	}
-	return fmt.Sprintf("[%s]", strings.Join(tokens, " "))
+	return fmt.Errorf("%w: %s is not in the scope [%s]", ErrMissingInjection, token, strings.Join(tokens, " "))
 }
 
-func missingInjection(token Token, injections []*Injection) *DependencyError {
-	return &DependencyError{
-		reason: fmt.Sprintf("injection %s is missing in the scope: %s", token, injectionScope(injections)),
-	}
-}
-
-func missingFactoryConstructor(token Token) *DependencyError {
-	return &DependencyError{
-		reason: fmt.Sprintf("factory constructor is missing for %s", token),
-	}
-}
-
-// Error returns the formatted dependency error.
-func (err *DependencyError) Error() string {
-	return fmt.Sprintf("dependency error: %s ", err.reason)
+func invalidInjectionType[T any](token Token, value any) error {
+	return fmt.Errorf("%w: %s has type %T, not %v", ErrInvalidInjectionType, token, value, reflect.TypeFor[T]())
 }

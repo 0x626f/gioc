@@ -1,8 +1,16 @@
 package gioc
 
 import (
+	"errors"
 	"sync"
 	"testing"
+)
+
+var errSimulated = errors.New("simulated construction failure")
+
+const (
+	loggerToken   = "*github.com/0x626f/gioc.Logger"
+	databaseToken = "*github.com/0x626f/gioc.Database"
 )
 
 type Logger struct{ Prefix string }
@@ -11,10 +19,9 @@ type Cache struct{ Addr string }
 type Config struct{ Env string }
 
 type nonCachingSingletonProvider struct {
-	token  Token
-	calls  int
-	mu     sync.Mutex
-	module *Module
+	token Token
+	calls int
+	mu    sync.Mutex
 }
 
 func (provider *nonCachingSingletonProvider) Token() Token {
@@ -39,14 +46,6 @@ func (provider *nonCachingSingletonProvider) Exportable() bool {
 
 func (provider *nonCachingSingletonProvider) Scope() Scope {
 	return Singleton
-}
-
-func (provider *nonCachingSingletonProvider) AssignOn(module *Module) {
-	provider.module = module
-}
-
-func (provider *nonCachingSingletonProvider) AssignedTo() *Module {
-	return provider.module
 }
 
 func (provider *nonCachingSingletonProvider) Calls() int {
@@ -106,3 +105,31 @@ type UserController struct {
 	Service *UserService
 	Log     *Logger
 }
+
+func expectError(t *testing.T, err error, target error) {
+	t.Helper()
+	if !errors.Is(err, target) {
+		t.Fatalf("expected error %v, got %v", target, err)
+	}
+}
+
+func expectPanic(t *testing.T, target error, call func()) {
+	t.Helper()
+	defer func() {
+		t.Helper()
+		recovered := recover()
+		err, ok := recovered.(error)
+		if !ok || !errors.Is(err, target) {
+			t.Fatalf("expected panic with %v, got %v", target, recovered)
+		}
+	}()
+	call()
+}
+
+type nilInjectionProvider struct{}
+
+func (provider nilInjectionProvider) Token() Token                          { return "Nil" }
+func (provider nilInjectionProvider) Injections() []Token                   { return nil }
+func (provider nilInjectionProvider) Create(Injections) (*Injection, error) { return nil, nil }
+func (provider nilInjectionProvider) Exportable() bool                      { return false }
+func (provider nilInjectionProvider) Scope() Scope                          { return Singleton }

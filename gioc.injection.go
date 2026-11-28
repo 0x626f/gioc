@@ -16,7 +16,12 @@ func Inject(injections ...Token) []Token {
 
 // Resolve returns token from injections as T.
 func Resolve[T any](token Token, injections Injections) (T, error) {
-	return resolveFrom[T](token, injections)
+	instance, err := injections.Resolve(token)
+	if err != nil {
+		var zero T
+		return zero, err
+	}
+	return resolveInstance[T](token, instance)
 }
 
 // MustResolve returns token from injections as T or panics.
@@ -28,30 +33,19 @@ func MustResolve[T any](token Token, injections Injections) T {
 	return instance
 }
 
-func resolveInjection[T any](injection *Injection) (T, error) {
-	if injection == nil {
-		return zero[T](), nilInjection()
-	}
-
-	return resolveInstance[T](injection.Token, injection.Instance)
-}
-
 func resolveInstance[T any](token Token, instance any) (T, error) {
-	val, ok := instance.(T)
+	value, ok := instance.(T)
 	if !ok {
-		return zero[T](), invalidInjectionType[T](token, instance)
+		var zero T
+		return zero, invalidInjectionType[T](token, instance)
 	}
-	return val, nil
+	return value, nil
 }
 
-// Resolve returns token from injections as any.
+// Resolve returns token from injections as any. Nil entries are skipped.
 func (injections Injections) Resolve(token Token) (any, error) {
 	for _, injection := range injections {
-		if injection == nil {
-			return nil, nilInjection()
-		}
-
-		if token == injection.Token {
+		if injection != nil && injection.Token == token {
 			return injection.Instance, nil
 		}
 	}
@@ -67,37 +61,9 @@ func (injections Injections) MustResolve(token Token) any {
 	return instance
 }
 
-func resolveFrom[T any](token Token, injections Injections) (T, error) {
-	instance, err := injections.Resolve(token)
-	if err != nil {
-		return zero[T](), err
-	}
-	return resolveInstance[T](token, instance)
-}
-
-// Require panics if any token is missing from injections.
-func Require(injections Injections, tokens ...Token) {
-	injections.Require(tokens...)
-}
-
 // Require panics if any token is missing from injections.
 func (injections Injections) Require(tokens ...Token) {
-	summary := make(map[string]struct{}, len(injections))
-	for _, injection := range injections {
-		if injection == nil {
-			panic(nilInjection())
-		}
-		summary[injection.Token] = struct{}{}
-	}
-
 	for _, token := range tokens {
-		if _, ok := summary[token]; !ok {
-			panic(missingInjection(token, injections))
-		}
+		injections.MustResolve(token)
 	}
-}
-
-func zero[T any]() T {
-	var z T
-	return z
 }

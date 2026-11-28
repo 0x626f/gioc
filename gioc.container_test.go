@@ -2,12 +2,13 @@ package gioc
 
 import (
 	"errors"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
 )
 
-func TestContainer_SimpleObjectProviders(t *testing.T) {
+func TestContainerSimpleObjectProviders(t *testing.T) {
 	c := NewContainer()
 	mod := NewModule("app")
 	mod.Provide(
@@ -18,18 +19,18 @@ func TestContainer_SimpleObjectProviders(t *testing.T) {
 	mustRun(t, c)
 }
 
-func TestContainer_EmptyModule(t *testing.T) {
+func TestContainerEmptyModule(t *testing.T) {
 	c := NewContainer()
 	c.AddModules(NewModule("empty"))
 	mustRun(t, c)
 }
 
-func TestContainer_NoModules(t *testing.T) {
+func TestContainerNoModules(t *testing.T) {
 	c := NewContainer()
 	mustRun(t, c)
 }
 
-func TestContainer_RunCanBeCalledTwice(t *testing.T) {
+func TestContainerRunCanBeCalledTwice(t *testing.T) {
 	c := NewContainer()
 	mod := NewModule("app")
 	mod.Provide(ValueProvider[*Logger]("", &Logger{Prefix: "app"}, false))
@@ -39,7 +40,7 @@ func TestContainer_RunCanBeCalledTwice(t *testing.T) {
 	mustRun(t, c)
 }
 
-func TestContainer_AddModulesAfterRunReturnsErrorAndDoesNotRegister(t *testing.T) {
+func TestContainerAddModulesAfterRunReturnsErrorAndDoesNotRegister(t *testing.T) {
 	c := NewContainer()
 	first := NewModule("first")
 	first.Provide(ValueProvider[*Logger]("", &Logger{Prefix: "first"}, false))
@@ -48,16 +49,15 @@ func TestContainer_AddModulesAfterRunReturnsErrorAndDoesNotRegister(t *testing.T
 
 	second := NewModule("second")
 	second.Provide(ValueProvider[*Database]("", &Database{DSN: "late"}, false))
-	if err := c.AddModules(second); err == nil {
-		t.Fatal("expected AddModules to reject registration after Run")
-	}
+	expectError(t, c.AddModules(second), ErrRegistrationClosed)
 
-	if _, err := c.Resolve(CreateToken[Database]()); err == nil {
-		t.Fatal("late module should not be visible to Resolve")
-	}
+	_, err := c.Resolve(CreateToken[*Database]())
+	expectError(t, err, ErrProviderNotFound)
+	_, err = c.Resolve(CreateToken[*Database](), second)
+	expectError(t, err, ErrUnknownModule)
 }
 
-func TestContainer_RunFailureIsReturnedOnSubsequentRun(t *testing.T) {
+func TestContainerRunFailureIsReturnedOnSubsequentRun(t *testing.T) {
 	mod := NewModule("app")
 	mod.Provide(FactoryProvider[*UserService]("", Factory[*UserService]{
 		Injects: Inject("missing"),
@@ -77,12 +77,13 @@ func TestContainer_RunFailureIsReturnedOnSubsequentRun(t *testing.T) {
 	if secondErr == nil {
 		t.Fatal("expected second Run to return the stored failure")
 	}
-	if secondErr.Error() != firstErr.Error() {
+	expectError(t, firstErr, ErrMissingDependency)
+	if secondErr != firstErr {
 		t.Fatalf("expected same failure on second Run, got %v then %v", firstErr, secondErr)
 	}
 }
 
-func TestContainer_MultipleModulesNoImport(t *testing.T) {
+func TestContainerMultipleModulesNoImport(t *testing.T) {
 	c := NewContainer()
 	a := NewModule("a")
 	a.Provide(ValueProvider[*Logger]("", &Logger{}, false))
@@ -92,7 +93,7 @@ func TestContainer_MultipleModulesNoImport(t *testing.T) {
 	mustRun(t, c)
 }
 
-func TestContainer_DuplicateModuleTokensReturnError(t *testing.T) {
+func TestContainerDuplicateModuleTokensReturnError(t *testing.T) {
 	first := NewModule("app")
 	first.Provide(ValueProvider[*Logger]("", &Logger{}, false))
 
@@ -102,16 +103,10 @@ func TestContainer_DuplicateModuleTokensReturnError(t *testing.T) {
 	c := NewContainer()
 	c.AddModules(first, second)
 
-	err := c.Run()
-	if err == nil {
-		t.Fatal("expected duplicate module token error")
-	}
-	if !strings.Contains(err.Error(), "registered more than once") {
-		t.Fatalf("expected duplicate module token message, got: %v", err)
-	}
+	expectError(t, c.Run(), ErrDuplicateModule)
 }
 
-func TestContainer_DuplicateImportedModuleTokensReturnError(t *testing.T) {
+func TestContainerDuplicateImportedModuleTokensReturnError(t *testing.T) {
 	sharedA := NewModule("shared")
 	sharedB := NewModule("shared")
 
@@ -121,17 +116,15 @@ func TestContainer_DuplicateImportedModuleTokensReturnError(t *testing.T) {
 	c := NewContainer()
 	c.AddModules(app)
 
-	if err := c.Run(); err == nil {
-		t.Fatal("expected duplicate imported module token error")
-	}
+	expectError(t, c.Run(), ErrDuplicateModule)
 }
 
-func TestContainer_ImportedModuleInitializedOnce(t *testing.T) {
+func TestContainerImportedModuleInitializedOnce(t *testing.T) {
 	calls := 0
 
 	infra := NewModule("infra")
 	infra.Provide(FactoryProvider[*Logger]("", Factory[*Logger]{
-		ValueScope: Prototype,
+		ValueScope: Singleton,
 		Constructor: func(deps Injections) (*Logger, error) {
 			calls++
 			return &Logger{Prefix: "infra"}, nil
@@ -150,7 +143,7 @@ func TestContainer_ImportedModuleInitializedOnce(t *testing.T) {
 	}
 }
 
-func TestContainer_GlobalModuleLookup(t *testing.T) {
+func TestContainerGlobalModuleLookup(t *testing.T) {
 	c := NewContainer()
 
 	global := NewModule("global")
@@ -163,13 +156,13 @@ func TestContainer_GlobalModuleLookup(t *testing.T) {
 	c.AddModules(global, app)
 	mustRun(t, c)
 
-	found := c.lookup(app, CreateToken[Logger]())
+	found := c.lookup(app, CreateToken[*Logger]())
 	if found == nil {
 		t.Fatal("should find global provider from app module context")
 	}
 }
 
-func TestContainer_GlobalNotVisibleToSelf(t *testing.T) {
+func TestContainerGlobalModuleResolvesItsOwnProviders(t *testing.T) {
 	c := NewContainer()
 
 	global := NewModule("shared")
@@ -179,13 +172,13 @@ func TestContainer_GlobalNotVisibleToSelf(t *testing.T) {
 	c.AddModules(global)
 	mustRun(t, c)
 
-	found := c.lookup(global, CreateToken[Logger]())
+	found := c.lookup(global, CreateToken[*Logger]())
 	if found == nil {
 		t.Fatal("global module should still resolve its own providers")
 	}
 }
 
-func TestContainer_LookupPrefersOwnOverGlobal(t *testing.T) {
+func TestContainerLookupPrefersOwnOverGlobal(t *testing.T) {
 	c := NewContainer()
 
 	global := NewModule("global")
@@ -198,7 +191,7 @@ func TestContainer_LookupPrefersOwnOverGlobal(t *testing.T) {
 	c.AddModules(global, app)
 	mustRun(t, c)
 
-	found := c.lookup(app, CreateToken[Logger]())
+	found := c.lookup(app, CreateToken[*Logger]())
 	if found == nil {
 		t.Fatal("should find provider")
 	}
@@ -209,7 +202,7 @@ func TestContainer_LookupPrefersOwnOverGlobal(t *testing.T) {
 	}
 }
 
-func TestContainer_LookupMissing(t *testing.T) {
+func TestContainerLookupMissing(t *testing.T) {
 	c := NewContainer()
 	mod := NewModule("app")
 	c.AddModules(mod)
@@ -221,17 +214,8 @@ func TestContainer_LookupMissing(t *testing.T) {
 	}
 }
 
-func TestContainer_LookupNilModuleReturnsNil(t *testing.T) {
-	c := NewContainer()
-
-	found := c.lookup(nil, "Logger")
-	if found != nil {
-		t.Fatal("nil module lookup should return nil")
-	}
-}
-
-func TestContainer_ResolveAfterRun(t *testing.T) {
-	logToken := CreateToken[Logger]()
+func TestContainerResolveAfterRun(t *testing.T) {
+	logToken := CreateToken[*Logger]()
 
 	c := NewContainer()
 	mod := NewModule("app")
@@ -243,7 +227,7 @@ func TestContainer_ResolveAfterRun(t *testing.T) {
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	log, err := resolveInjection[*Logger](inj)
+	log, err := resolveInstance[*Logger](inj.Token, inj.Instance)
 	if err != nil {
 		t.Fatalf("unexpected resolve error: %v", err)
 	}
@@ -252,8 +236,8 @@ func TestContainer_ResolveAfterRun(t *testing.T) {
 	}
 }
 
-func TestContainer_ResolveWithoutModulesSearchesRootModules(t *testing.T) {
-	logToken := CreateToken[Logger]()
+func TestContainerResolveWithoutModulesSearchesRootModules(t *testing.T) {
+	logToken := CreateToken[*Logger]()
 
 	c := NewContainer()
 	mod := NewModule("app")
@@ -265,7 +249,7 @@ func TestContainer_ResolveWithoutModulesSearchesRootModules(t *testing.T) {
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	log, err := resolveInjection[*Logger](inj)
+	log, err := resolveInstance[*Logger](inj.Token, inj.Instance)
 	if err != nil {
 		t.Fatalf("unexpected resolve error: %v", err)
 	}
@@ -274,8 +258,8 @@ func TestContainer_ResolveWithoutModulesSearchesRootModules(t *testing.T) {
 	}
 }
 
-func TestContainer_ResolveUsesFirstMatchingModule(t *testing.T) {
-	logToken := CreateToken[Logger]()
+func TestContainerResolveUsesFirstMatchingModule(t *testing.T) {
+	logToken := CreateToken[*Logger]()
 
 	first := NewModule("first")
 	first.Provide(ValueProvider[*Logger]("", &Logger{Prefix: "first"}, false))
@@ -291,7 +275,7 @@ func TestContainer_ResolveUsesFirstMatchingModule(t *testing.T) {
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	log, err := resolveInjection[*Logger](inj)
+	log, err := resolveInstance[*Logger](inj.Token, inj.Instance)
 	if err != nil {
 		t.Fatalf("unexpected resolve error: %v", err)
 	}
@@ -300,8 +284,8 @@ func TestContainer_ResolveUsesFirstMatchingModule(t *testing.T) {
 	}
 }
 
-func TestContainer_ResolveReturnsCreatedInstanceAfterRun(t *testing.T) {
-	logToken := CreateToken[Logger]()
+func TestContainerResolveReturnsCreatedInstanceAfterRun(t *testing.T) {
+	logToken := CreateToken[*Logger]()
 	calls := 0
 
 	c := NewContainer()
@@ -336,8 +320,8 @@ func TestContainer_ResolveReturnsCreatedInstanceAfterRun(t *testing.T) {
 	}
 }
 
-func TestContainer_ResolveValueProviderUsesContainerSingletonCache(t *testing.T) {
-	logToken := CreateToken[Logger]()
+func TestContainerResolveValueProviderUsesContainerSingletonCache(t *testing.T) {
+	logToken := CreateToken[*Logger]()
 
 	c := NewContainer()
 	mod := NewModule("app")
@@ -359,7 +343,7 @@ func TestContainer_ResolveValueProviderUsesContainerSingletonCache(t *testing.T)
 	}
 }
 
-func TestContainer_ResolveCustomSingletonUsesContainerCache(t *testing.T) {
+func TestContainerResolveCustomSingletonUsesContainerCache(t *testing.T) {
 	provider := &nonCachingSingletonProvider{token: "CustomSingleton"}
 	mod := NewModule("app")
 	mod.Provide(provider)
@@ -385,8 +369,8 @@ func TestContainer_ResolveCustomSingletonUsesContainerCache(t *testing.T) {
 	}
 }
 
-func TestContainer_ResolveSingletonIsConcurrentSafe(t *testing.T) {
-	logToken := CreateToken[Logger]()
+func TestContainerResolveSingletonIsConcurrentSafe(t *testing.T) {
+	logToken := CreateToken[*Logger]()
 	calls := 0
 	var callsMu sync.Mutex
 
@@ -410,12 +394,10 @@ func TestContainer_ResolveSingletonIsConcurrentSafe(t *testing.T) {
 	results := make([]*Injection, workers)
 	errs := make([]error, workers)
 
-	wg.Add(workers)
 	for i := range workers {
-		go func() {
-			defer wg.Done()
+		wg.Go(func() {
 			results[i], errs[i] = c.Resolve(logToken, mod)
-		}()
+		})
 	}
 	wg.Wait()
 
@@ -437,8 +419,8 @@ func TestContainer_ResolveSingletonIsConcurrentSafe(t *testing.T) {
 	}
 }
 
-func TestContainer_ResolvePrototypeCreatesNewInstance(t *testing.T) {
-	logToken := CreateToken[Logger]()
+func TestContainerResolvePrototypeCreatesNewInstance(t *testing.T) {
+	logToken := CreateToken[*Logger]()
 	calls := 0
 
 	c := NewContainer()
@@ -453,8 +435,8 @@ func TestContainer_ResolvePrototypeCreatesNewInstance(t *testing.T) {
 	c.AddModules(mod)
 	mustRun(t, c)
 
-	if calls != 1 {
-		t.Fatalf("expected prototype factory to run once during Run, got %d", calls)
+	if calls != 0 {
+		t.Fatalf("Run should not call prototype constructors, got %d calls", calls)
 	}
 
 	first, err := c.Resolve(logToken, mod)
@@ -469,21 +451,33 @@ func TestContainer_ResolvePrototypeCreatesNewInstance(t *testing.T) {
 	if first == second {
 		t.Fatal("prototype Resolve should return a fresh Injection")
 	}
-	if calls != 3 {
+	if calls != 2 {
 		t.Fatalf("expected prototype factory to run during each Resolve, got %d calls", calls)
 	}
 }
 
-func TestContainer_ResolveNilModuleReturnsError(t *testing.T) {
+func TestContainerResolveNilModuleReturnsError(t *testing.T) {
 	c := NewContainer()
+	mustRun(t, c)
 
-	if _, err := c.Resolve("Logger", nil); err == nil {
-		t.Fatal("expected error for nil module")
+	_, err := c.Resolve("Logger", nil)
+	expectError(t, err, ErrNilModule)
+}
+
+func TestContainerResolveMissingTokenNamesSearchedModules(t *testing.T) {
+	c := NewContainer()
+	c.AddModules(NewModule("first"), NewModule("second"))
+	mustRun(t, c)
+
+	_, err := c.Resolve("Logger")
+	expectError(t, err, ErrProviderNotFound)
+	if !strings.Contains(err.Error(), "[first second]") {
+		t.Fatalf("expected searched modules in error, got %q", err)
 	}
 }
 
-func TestGet_HappyPath(t *testing.T) {
-	logToken := CreateToken[Logger]()
+func TestGetHappyPath(t *testing.T) {
+	logToken := CreateToken[*Logger]()
 
 	c := NewContainer()
 	mod := NewModule("app")
@@ -500,8 +494,8 @@ func TestGet_HappyPath(t *testing.T) {
 	}
 }
 
-func TestGet_WithoutModulesSearchesRootModules(t *testing.T) {
-	logToken := CreateToken[Logger]()
+func TestGetWithoutModulesSearchesRootModules(t *testing.T) {
+	logToken := CreateToken[*Logger]()
 
 	c := NewContainer()
 	mod := NewModule("app")
@@ -518,22 +512,15 @@ func TestGet_WithoutModulesSearchesRootModules(t *testing.T) {
 	}
 }
 
-func TestGet_ResolveError(t *testing.T) {
+func TestGetResolveError(t *testing.T) {
 	c := NewContainer()
 
 	_, err := Get[*Logger](c, "Logger")
-	if err == nil {
-		t.Fatal("expected error before container Run")
-	}
-
-	var depErr *DependencyError
-	if !errors.As(err, &depErr) {
-		t.Fatalf("expected DependencyError, got %T", err)
-	}
+	expectError(t, err, ErrContainerNotReady)
 }
 
-func TestGet_WrongType(t *testing.T) {
-	logToken := CreateToken[Logger]()
+func TestGetWrongType(t *testing.T) {
+	logToken := CreateToken[*Logger]()
 
 	c := NewContainer()
 	mod := NewModule("app")
@@ -542,17 +529,10 @@ func TestGet_WrongType(t *testing.T) {
 	mustRun(t, c)
 
 	_, err := Get[*Logger](c, logToken, mod)
-	if err == nil {
-		t.Fatal("expected error for wrong type")
-	}
-
-	var depErr *DependencyError
-	if !errors.As(err, &depErr) {
-		t.Fatalf("expected DependencyError, got %T", err)
-	}
+	expectError(t, err, ErrInvalidInjectionType)
 }
 
-func TestContainer_FactoryProviderNoDeps(t *testing.T) {
+func TestContainerFactoryProviderNoDeps(t *testing.T) {
 	c := NewContainer()
 	mod := NewModule("app")
 	mod.Provide(FactoryProvider[*Logger]("", Factory[*Logger]{
@@ -564,8 +544,8 @@ func TestContainer_FactoryProviderNoDeps(t *testing.T) {
 	mustRun(t, c)
 }
 
-func TestContainer_FactoryWithSingleDep(t *testing.T) {
-	logToken := CreateToken[Logger]()
+func TestContainerFactoryWithSingleDep(t *testing.T) {
+	logToken := CreateToken[*Logger]()
 
 	c := NewContainer()
 	mod := NewModule("app")
@@ -586,9 +566,9 @@ func TestContainer_FactoryWithSingleDep(t *testing.T) {
 	mustRun(t, c)
 }
 
-func TestContainer_FactoryWithMultipleDeps(t *testing.T) {
-	logToken := CreateToken[Logger]()
-	dbToken := CreateToken[Database]()
+func TestContainerFactoryWithMultipleDeps(t *testing.T) {
+	logToken := CreateToken[*Logger]()
+	dbToken := CreateToken[*Database]()
 
 	c := NewContainer()
 	mod := NewModule("app")
@@ -608,10 +588,10 @@ func TestContainer_FactoryWithMultipleDeps(t *testing.T) {
 	mustRun(t, c)
 }
 
-func TestContainer_FactoryDependsOnFactory(t *testing.T) {
-	logToken := CreateToken[Logger]()
-	dbToken := CreateToken[Database]()
-	userSvcToken := CreateToken[UserService]()
+func TestContainerFactoryDependsOnFactory(t *testing.T) {
+	logToken := CreateToken[*Logger]()
+	dbToken := CreateToken[*Database]()
+	userSvcToken := CreateToken[*UserService]()
 
 	c := NewContainer()
 	mod := NewModule("app")
@@ -638,8 +618,8 @@ func TestContainer_FactoryDependsOnFactory(t *testing.T) {
 	mustRun(t, c)
 }
 
-func TestContainer_CrossModuleInjection(t *testing.T) {
-	logToken := CreateToken[Logger]()
+func TestContainerCrossModuleInjection(t *testing.T) {
+	logToken := CreateToken[*Logger]()
 
 	infra := NewModule("infra")
 	infra.Provide(ValueProvider[*Logger]("", &Logger{Prefix: "infra"}, true))
@@ -668,15 +648,10 @@ func TestCircularModuleDependency(t *testing.T) {
 	c := NewContainer()
 	c.AddModules(a)
 	err := c.Run()
-	if err == nil {
-		t.Fatal("expected circular dependency error")
-	}
-	if !strings.Contains(err.Error(), "circular") {
-		t.Fatalf("expected 'circular' in error, got: %v", err)
-	}
+	expectError(t, err, ErrCircularModule)
 }
 
-func TestCircularModuleDependency_ThreeWay(t *testing.T) {
+func TestCircularModuleDependencyThreeWay(t *testing.T) {
 	a := NewModule("A")
 	b := NewModule("B")
 	cc := NewModule("C")
@@ -687,15 +662,10 @@ func TestCircularModuleDependency_ThreeWay(t *testing.T) {
 	container := NewContainer()
 	container.AddModules(a)
 	err := container.Run()
-	if err == nil {
-		t.Fatal("expected circular dependency error for A->B->C->A")
-	}
-	if !strings.Contains(err.Error(), "circular") {
-		t.Fatalf("expected 'circular' in error, got: %v", err)
-	}
+	expectError(t, err, ErrCircularModule)
 }
 
-func TestCircularProviderDependency_TwoWay(t *testing.T) {
+func TestCircularProviderDependencyTwoWay(t *testing.T) {
 	tokenA := "ServiceA"
 	tokenB := "ServiceB"
 
@@ -720,47 +690,34 @@ func TestCircularProviderDependency_TwoWay(t *testing.T) {
 	c := NewContainer()
 	c.AddModules(mod)
 	err := c.Run()
-	if err == nil {
-		t.Fatal("expected circular dependency injection error for A<->B")
-	}
-	if !strings.Contains(err.Error(), "circular") {
-		t.Fatalf("expected 'circular' in error, got: %v", err)
-	}
+	expectError(t, err, ErrCircularDependency)
 }
 
-func TestContainer_ResolveBeforeRunReturnsNotReady(t *testing.T) {
-	tokenA := "ServiceA"
-	tokenB := "ServiceB"
-
-	mod := NewModule("app")
-	mod.Provide(
-		FactoryProvider[*ServiceA](tokenA, Factory[*ServiceA]{
-			Injects: Inject(tokenB),
-			Constructor: func(deps Injections) (*ServiceA, error) {
-				return &ServiceA{}, nil
-			},
-		}, false),
-		FactoryProvider[*ServiceB](tokenB, Factory[*ServiceB]{
-			Injects: Inject(tokenA),
-			Constructor: func(deps Injections) (*ServiceB, error) {
-				return &ServiceB{}, nil
-			},
-		}, false),
-	)
+func TestContainerResolveBeforeRunReturnsNotReady(t *testing.T) {
+	mod := NewModule("app").Provide(ValueProvider[*Logger]("", &Logger{}, false))
 
 	c := NewContainer()
 	c.AddModules(mod)
 
-	_, err := c.Resolve(tokenA, mod)
-	if err == nil {
-		t.Fatal("expected error before Run")
-	}
-	if !strings.Contains(err.Error(), "Run successfully") {
-		t.Fatalf("expected not-ready error, got: %v", err)
-	}
+	_, err := c.Resolve(loggerToken, mod)
+	expectError(t, err, ErrContainerNotReady)
 }
 
-func TestCircularProviderDependency_ThreeWay(t *testing.T) {
+func TestContainerResolveAfterFailedRunReturnsTheCause(t *testing.T) {
+	mod := NewModule("app").Provide(FactoryProvider[*Logger]("", Factory[*Logger]{
+		Constructor: func(Injections) (*Logger, error) { return nil, errSimulated },
+	}, false))
+
+	c := NewContainer()
+	c.AddModules(mod)
+	expectError(t, c.Run(), errSimulated)
+
+	_, err := c.Resolve(loggerToken, mod)
+	expectError(t, err, ErrContainerNotReady)
+	expectError(t, err, errSimulated)
+}
+
+func TestCircularProviderDependencyThreeWay(t *testing.T) {
 	tokenA := "ServiceA"
 	tokenB := "ServiceB"
 	tokenC := "ServiceC"
@@ -790,15 +747,10 @@ func TestCircularProviderDependency_ThreeWay(t *testing.T) {
 	c := NewContainer()
 	c.AddModules(mod)
 	err := c.Run()
-	if err == nil {
-		t.Fatal("expected circular dependency injection error for A->B->C->A")
-	}
-	if !strings.Contains(err.Error(), "circular") {
-		t.Fatalf("expected 'circular' in error, got: %v", err)
-	}
+	expectError(t, err, ErrCircularDependency)
 }
 
-func TestCircularProviderDependency_SelfInjection(t *testing.T) {
+func TestCircularProviderDependencySelfInjection(t *testing.T) {
 	tokenA := "ServiceA"
 
 	mod := NewModule("app")
@@ -814,15 +766,10 @@ func TestCircularProviderDependency_SelfInjection(t *testing.T) {
 	c := NewContainer()
 	c.AddModules(mod)
 	err := c.Run()
-	if err == nil {
-		t.Fatal("expected circular dependency error for self-injecting provider")
-	}
-	if !strings.Contains(err.Error(), "circular") {
-		t.Fatalf("expected 'circular' in error, got: %v", err)
-	}
+	expectError(t, err, ErrCircularDependency)
 }
 
-func TestCircularProviderDependency_FourWayChain(t *testing.T) {
+func TestCircularProviderDependencyFourWayChain(t *testing.T) {
 	tokenA := "ServiceA"
 	tokenB := "ServiceB"
 	tokenC := "ServiceC"
@@ -859,15 +806,10 @@ func TestCircularProviderDependency_FourWayChain(t *testing.T) {
 	c := NewContainer()
 	c.AddModules(mod)
 	err := c.Run()
-	if err == nil {
-		t.Fatal("expected circular dependency error for A->B->C->D->A")
-	}
-	if !strings.Contains(err.Error(), "circular") {
-		t.Fatalf("expected 'circular' in error, got: %v", err)
-	}
+	expectError(t, err, ErrCircularDependency)
 }
 
-func TestCircularProviderDependency_PartialCycleInChain(t *testing.T) {
+func TestCircularProviderDependencyPartialCycleInChain(t *testing.T) {
 	tokenA := "ServiceA"
 	tokenB := "ServiceB"
 	tokenC := "ServiceC"
@@ -897,15 +839,10 @@ func TestCircularProviderDependency_PartialCycleInChain(t *testing.T) {
 	c := NewContainer()
 	c.AddModules(mod)
 	err := c.Run()
-	if err == nil {
-		t.Fatal("expected circular dependency error for B<->C (reached via A)")
-	}
-	if !strings.Contains(err.Error(), "circular") {
-		t.Fatalf("expected 'circular' in error, got: %v", err)
-	}
+	expectError(t, err, ErrCircularDependency)
 }
 
-func TestCircularProviderDependency_DiamondNoCycle(t *testing.T) {
+func TestCircularProviderDependencyDiamondNoCycle(t *testing.T) {
 	tokenA := "ServiceA"
 	tokenB := "ServiceB"
 	tokenC := "ServiceC"
@@ -943,7 +880,7 @@ func TestCircularProviderDependency_DiamondNoCycle(t *testing.T) {
 	mustRun(t, c)
 }
 
-func TestCircularProviderDependency_DiamondWithCycle(t *testing.T) {
+func TestCircularProviderDependencyDiamondWithCycle(t *testing.T) {
 	tokenA := "ServiceA"
 	tokenB := "ServiceB"
 	tokenC := "ServiceC"
@@ -980,23 +917,15 @@ func TestCircularProviderDependency_DiamondWithCycle(t *testing.T) {
 	c := NewContainer()
 	c.AddModules(mod)
 	err := c.Run()
-	if err == nil {
-		t.Fatal("expected circular dependency error for diamond with back-edge D->A")
-	}
-	if !strings.Contains(err.Error(), "circular") {
-		t.Fatalf("expected 'circular' in error, got: %v", err)
-	}
+	expectError(t, err, ErrCircularDependency)
 }
 
-func TestCircularProviderDependency_CrossModule(t *testing.T) {
+func TestCircularProviderDependencyCrossModule(t *testing.T) {
 	tokenA := "ServiceA"
 	tokenB := "ServiceB"
 
-	modX := NewModule("X")
-	modY := NewModule("Y")
-
-	modX.Import(modY)
-	modY.Import(modX)
+	modX := NewModule("X").Global()
+	modY := NewModule("Y").Global()
 
 	modX.Provide(FactoryProvider[*ServiceA](tokenA, Factory[*ServiceA]{
 		Injects: Inject(tokenB),
@@ -1015,15 +944,10 @@ func TestCircularProviderDependency_CrossModule(t *testing.T) {
 	c := NewContainer()
 	c.AddModules(modX, modY)
 	err := c.Run()
-	if err == nil {
-		t.Fatal("expected circular dependency error for cross-module provider cycle")
-	}
-	if !strings.Contains(err.Error(), "circular") {
-		t.Fatalf("expected 'circular' in error, got: %v", err)
-	}
+	expectError(t, err, ErrCircularDependency)
 }
 
-func TestCircularProviderDependency_GlobalProviderCycle(t *testing.T) {
+func TestCircularProviderDependencyGlobalProviderCycle(t *testing.T) {
 	tokenA := "ServiceA"
 	tokenB := "ServiceB"
 
@@ -1047,15 +971,10 @@ func TestCircularProviderDependency_GlobalProviderCycle(t *testing.T) {
 	c := NewContainer()
 	c.AddModules(global)
 	err := c.Run()
-	if err == nil {
-		t.Fatal("expected circular dependency error within global module providers")
-	}
-	if !strings.Contains(err.Error(), "circular") {
-		t.Fatalf("expected 'circular' in error, got: %v", err)
-	}
+	expectError(t, err, ErrCircularDependency)
 }
 
-func TestCircularProviderDependency_ErrorContainsCyclePath(t *testing.T) {
+func TestCircularProviderDependencyErrorContainsCyclePath(t *testing.T) {
 	tokenA := "ServiceA"
 	tokenB := "ServiceB"
 
@@ -1087,7 +1006,7 @@ func TestCircularProviderDependency_ErrorContainsCyclePath(t *testing.T) {
 	}
 }
 
-func TestCircularProviderDependency_ErrorExposesCycleTokens(t *testing.T) {
+func TestCircularProviderDependencyErrorExposesCycleTokens(t *testing.T) {
 	tokenA := "ServiceA"
 	tokenB := "ServiceB"
 
@@ -1114,16 +1033,16 @@ func TestCircularProviderDependency_ErrorExposesCycleTokens(t *testing.T) {
 		t.Fatal("expected error")
 	}
 
-	var cycleErr *CircularInjectionError
-	if !errors.As(err, &cycleErr) {
+	cycleErr, ok := errors.AsType[*CircularInjectionError](err)
+	if !ok {
 		t.Fatalf("expected CircularInjectionError, got %T", err)
 	}
-	if len(cycleErr.Tokens) == 0 {
-		t.Fatal("expected cycle tokens to be exposed")
+	if want := []Token{tokenA, tokenB, tokenA}; !slices.Equal(cycleErr.Tokens, want) {
+		t.Fatalf("expected cycle %v, got %v", want, cycleErr.Tokens)
 	}
 }
 
-func TestCircularProviderDependency_CycleAmidHealthyProviders(t *testing.T) {
+func TestCircularProviderDependencyCycleAmidHealthyProviders(t *testing.T) {
 	tokenA := "ServiceA"
 	tokenB := "ServiceB"
 
@@ -1148,15 +1067,10 @@ func TestCircularProviderDependency_CycleAmidHealthyProviders(t *testing.T) {
 	c := NewContainer()
 	c.AddModules(mod)
 	err := c.Run()
-	if err == nil {
-		t.Fatal("expected circular dependency error even with healthy providers present")
-	}
-	if !strings.Contains(err.Error(), "circular") {
-		t.Fatalf("expected 'circular' in error, got: %v", err)
-	}
+	expectError(t, err, ErrCircularDependency)
 }
 
-func TestSingleton_SharedIdentityAcrossConsumers(t *testing.T) {
+func TestSingletonSharedIdentityAcrossConsumers(t *testing.T) {
 	counterToken := "Counter"
 
 	var gotA, gotB *Counter
@@ -1205,7 +1119,7 @@ func TestSingleton_SharedIdentityAcrossConsumers(t *testing.T) {
 	}
 }
 
-func TestSingleton_StateMutationVisibleAcrossConsumers(t *testing.T) {
+func TestSingletonStateMutationVisibleAcrossConsumers(t *testing.T) {
 	counterToken := "Counter"
 
 	var gotA, gotB *Counter
@@ -1246,7 +1160,7 @@ func TestSingleton_StateMutationVisibleAcrossConsumers(t *testing.T) {
 	}
 }
 
-func TestPrototype_DifferentInstancePerConsumer(t *testing.T) {
+func TestPrototypeDifferentInstancePerConsumer(t *testing.T) {
 	counterToken := "Counter"
 
 	var gotA, gotB *Counter
@@ -1289,7 +1203,7 @@ func TestPrototype_DifferentInstancePerConsumer(t *testing.T) {
 	}
 }
 
-func TestPrototype_MutationIsolatedBetweenConsumers(t *testing.T) {
+func TestPrototypeMutationIsolatedBetweenConsumers(t *testing.T) {
 	counterToken := "Counter"
 
 	var gotA, gotB *Counter
@@ -1330,7 +1244,7 @@ func TestPrototype_MutationIsolatedBetweenConsumers(t *testing.T) {
 	}
 }
 
-func TestSingleton_ValueProviderSharedAcrossConsumers(t *testing.T) {
+func TestSingletonValueProviderSharedAcrossConsumers(t *testing.T) {
 	counter := &Counter{N: 5}
 	counterToken := "Counter"
 
@@ -1370,7 +1284,7 @@ func TestSingleton_ValueProviderSharedAcrossConsumers(t *testing.T) {
 	}
 }
 
-func TestSingleton_CrossModuleSharedState(t *testing.T) {
+func TestSingletonCrossModuleSharedState(t *testing.T) {
 	counterToken := "Counter"
 	var gotA, gotB *Counter
 
@@ -1420,7 +1334,7 @@ func TestSingleton_CrossModuleSharedState(t *testing.T) {
 	}
 }
 
-func TestSingleton_FactorySliceSharedState(t *testing.T) {
+func TestSingletonFactorySliceSharedState(t *testing.T) {
 	sliceToken := "FactorySlice"
 
 	var gotA, gotB *[]string
@@ -1465,7 +1379,7 @@ func TestSingleton_FactorySliceSharedState(t *testing.T) {
 	}
 }
 
-func TestSingleton_FactoryMapSharedState(t *testing.T) {
+func TestSingletonFactoryMapSharedState(t *testing.T) {
 	mapToken := "FactoryMap"
 
 	var gotA, gotB *map[string]int
@@ -1510,7 +1424,7 @@ func TestSingleton_FactoryMapSharedState(t *testing.T) {
 	}
 }
 
-func TestPrototype_FactorySliceIsolated(t *testing.T) {
+func TestPrototypeFactorySliceIsolated(t *testing.T) {
 	sliceToken := "ProtoSlice"
 
 	var gotA, gotB *[]string
@@ -1555,7 +1469,7 @@ func TestPrototype_FactorySliceIsolated(t *testing.T) {
 	}
 }
 
-func TestPrototype_FactoryMapIsolated(t *testing.T) {
+func TestPrototypeFactoryMapIsolated(t *testing.T) {
 	mapToken := "ProtoMap"
 
 	var gotA, gotB *map[string]int
@@ -1608,7 +1522,7 @@ func TestMissingInjectionReportsNilScopeEntries(t *testing.T) {
 	})
 
 	msg := err.Error()
-	if !strings.Contains(msg, "injection Cache is missing in the scope: [Logger <nil> Database]") {
+	if !strings.Contains(msg, "Cache is not in the scope [Logger <nil> Database]") {
 		t.Fatalf("expected nil scope entry in error, got %q", msg)
 	}
 	if strings.Contains(msg, "0x") {
@@ -1620,23 +1534,21 @@ func TestMissingInjectionReportsNilScopeEntries(t *testing.T) {
 // Error propagation
 // ---------------------------------------------------------------------------
 
-func TestContainer_FactoryConstructorError_PropagatesOnRun(t *testing.T) {
+func TestContainerFactoryConstructorErrorPropagatesOnRun(t *testing.T) {
 	mod := NewModule("app")
 	mod.Provide(FactoryProvider[*Logger]("", Factory[*Logger]{
 		ValueScope: Singleton,
 		Constructor: func(deps Injections) (*Logger, error) {
-			return nil, &DependencyError{reason: "simulated construction failure"}
+			return nil, errSimulated
 		},
 	}, false))
 
 	c := NewContainer()
 	c.AddModules(mod)
-	if err := c.Run(); err == nil {
-		t.Fatal("expected error when factory constructor fails")
-	}
+	expectError(t, c.Run(), errSimulated)
 }
 
-func TestContainer_MissingDependency_ReturnsError(t *testing.T) {
+func TestContainerMissingDependencyReturnsError(t *testing.T) {
 	mod := NewModule("app")
 	mod.Provide(FactoryProvider[*UserService]("", Factory[*UserService]{
 		Injects: Inject("Logger"), // Logger is never provided
@@ -1647,12 +1559,10 @@ func TestContainer_MissingDependency_ReturnsError(t *testing.T) {
 
 	c := NewContainer()
 	c.AddModules(mod)
-	if err := c.Run(); err == nil {
-		t.Fatal("expected error for missing dependency")
-	}
+	expectError(t, c.Run(), ErrMissingDependency)
 }
 
-func TestContainer_MissingDependency_ErrorMentionsMissingToken(t *testing.T) {
+func TestContainerMissingDependencyErrorMentionsMissingToken(t *testing.T) {
 	missingToken := "NonExistentService"
 	mod := NewModule("app")
 	mod.Provide(FactoryProvider[*UserService]("", Factory[*UserService]{
@@ -1673,8 +1583,8 @@ func TestContainer_MissingDependency_ErrorMentionsMissingToken(t *testing.T) {
 	}
 }
 
-func TestContainer_NonExportedDep_NotAccessibleWhenDirectlyImported(t *testing.T) {
-	logToken := CreateToken[Logger]()
+func TestContainerNonExportedDepNotAccessibleWhenDirectlyImported(t *testing.T) {
+	logToken := CreateToken[*Logger]()
 
 	infra := NewModule("infra")
 	infra.Provide(ValueProvider[*Logger]("", &Logger{Prefix: "private"}, false /* not exported */))
@@ -1694,18 +1604,16 @@ func TestContainer_NonExportedDep_NotAccessibleWhenDirectlyImported(t *testing.T
 
 	c := NewContainer()
 	c.AddModules(infra, app)
-	if err := c.Run(); err == nil {
-		t.Fatal("expected dependency error: non-exported provider should not be visible to importing module")
-	}
+	expectError(t, c.Run(), ErrMissingDependency)
 }
 
 // ---------------------------------------------------------------------------
 // Global modules
 // ---------------------------------------------------------------------------
 
-func TestContainer_MultipleGlobalModules_BothAccessible(t *testing.T) {
-	logToken := CreateToken[Logger]()
-	dbToken := CreateToken[Database]()
+func TestContainerMultipleGlobalModulesBothAccessible(t *testing.T) {
+	logToken := CreateToken[*Logger]()
+	dbToken := CreateToken[*Database]()
 
 	gLog := NewModule("global-log").Global()
 	gLog.Provide(ValueProvider[*Logger]("", &Logger{Prefix: "global"}, true))
@@ -1749,9 +1657,9 @@ func TestContainer_MultipleGlobalModules_BothAccessible(t *testing.T) {
 	}
 }
 
-func TestContainer_GlobalModuleCanResolveLaterGlobalModule(t *testing.T) {
-	logToken := CreateToken[Logger]()
-	dbToken := CreateToken[Database]()
+func TestContainerGlobalModuleCanResolveLaterGlobalModule(t *testing.T) {
+	logToken := CreateToken[*Logger]()
+	dbToken := CreateToken[*Database]()
 
 	firstGlobal := NewModule("first-global").Global()
 	var gotLog *Logger
@@ -1782,8 +1690,8 @@ func TestContainer_GlobalModuleCanResolveLaterGlobalModule(t *testing.T) {
 	}
 }
 
-func TestContainer_GlobalModule_OwnModuleBeatsGlobal(t *testing.T) {
-	logToken := CreateToken[Logger]()
+func TestContainerGlobalModuleOwnModuleBeatsGlobal(t *testing.T) {
+	logToken := CreateToken[*Logger]()
 
 	global := NewModule("global").Global()
 	global.Provide(ValueProvider[*Logger]("", &Logger{Prefix: "global"}, true))
@@ -1824,12 +1732,12 @@ func TestContainer_GlobalModule_OwnModuleBeatsGlobal(t *testing.T) {
 //	infra (global) → Config, Logger          — available container-wide, no import needed
 //	services       → DBPool, UserRepository, UserService
 //	api            → UserController          (imports services)
-func TestProductionLike_LayeredApp(t *testing.T) {
+func TestProductionLikeLayeredApp(t *testing.T) {
 	configToken := "AppConfig"
 	poolToken := "DBPool"
 	repoToken := "UserRepository"
 	userSvcToken := "UserService"
-	logToken := CreateToken[Logger]()
+	logToken := CreateToken[*Logger]()
 
 	// --- infrastructure (global) ---
 	infraMod := NewModule("infra").Global()
@@ -1925,7 +1833,7 @@ func TestProductionLike_LayeredApp(t *testing.T) {
 	}
 }
 
-func TestProductionLike_FactoryErrorBubblesUp(t *testing.T) {
+func TestProductionLikeFactoryErrorBubblesUp(t *testing.T) {
 	// Simulate a misconfigured connection string that causes DB init failure.
 	configToken := "AppConfig"
 	poolToken := "DBPool"
@@ -1942,7 +1850,7 @@ func TestProductionLike_FactoryErrorBubblesUp(t *testing.T) {
 		Constructor: func(deps Injections) (*DBPool, error) {
 			cfg, _ := Resolve[*AppConfig](configToken, deps)
 			if cfg.DSN == "" {
-				return nil, &DependencyError{reason: "DSN must not be empty"}
+				return nil, errSimulated
 			}
 			return &DBPool{DSN: cfg.DSN}, nil
 		},
@@ -1950,7 +1858,228 @@ func TestProductionLike_FactoryErrorBubblesUp(t *testing.T) {
 
 	c := NewContainer()
 	c.AddModules(infraMod, dbMod)
-	if err := c.Run(); err == nil {
-		t.Fatal("expected error when factory constructor rejects empty DSN")
+	expectError(t, c.Run(), errSimulated)
+}
+
+// ---------------------------------------------------------------------------
+// Regressions
+// ---------------------------------------------------------------------------
+
+func TestContainerSharedTokenAcrossModulesIsNotACycle(t *testing.T) {
+	built := map[string]int{}
+	counted := func(name string) func(Injections) (*Counter, error) {
+		return func(Injections) (*Counter, error) {
+			built[name]++
+			return &Counter{}, nil
+		}
 	}
+
+	infra := NewModule("infra")
+	infra.Provide(
+		FactoryProvider[*Counter]("X", Factory[*Counter]{Constructor: counted("infra.X")}, false),
+		FactoryProvider[*Counter]("Y", Factory[*Counter]{Injects: Inject("X"), Constructor: counted("infra.Y")}, true),
+	)
+
+	app := NewModule("app").Import(infra)
+	app.Provide(FactoryProvider[*Counter]("X", Factory[*Counter]{Injects: Inject("Y"), Constructor: counted("app.X")}, false))
+
+	c := NewContainer()
+	c.AddModules(app)
+	mustRun(t, c)
+
+	for _, name := range []string{"infra.X", "infra.Y", "app.X"} {
+		if built[name] != 1 {
+			t.Fatalf("expected %s to be built once during Run, got %d (all: %v)", name, built[name], built)
+		}
+	}
+}
+
+func TestContainerMissingDependencyMessageKeepsTokensIntact(t *testing.T) {
+	mod := NewModule("app")
+	mod.Provide(
+		ValueProvider[*Config]("DBConfig", &Config{}, false),
+		FactoryProvider[*UserService]("Service", Factory[*UserService]{
+			Injects:     Inject("DBConfig", "DB"),
+			Constructor: func(Injections) (*UserService, error) { return &UserService{}, nil },
+		}, false),
+	)
+
+	c := NewContainer()
+	c.AddModules(mod)
+	err := c.Run()
+	expectError(t, err, ErrMissingDependency)
+
+	want := "gioc: missing dependency: Service requires DB, which is not visible from module app"
+	if err.Error() != want {
+		t.Fatalf("expected %q, got %q", want, err.Error())
+	}
+}
+
+func TestContainerErrorsHaveNoTrailingSpace(t *testing.T) {
+	errs := []error{
+		circularDependency([]Token{"A", "B", "A"}),
+		missingInjection("A", nil),
+		duplicateModule("app"),
+	}
+	for _, err := range errs {
+		if message := err.Error(); strings.TrimSpace(message) != message {
+			t.Fatalf("unexpected surrounding space in %q", message)
+		}
+	}
+}
+
+func TestContainerConstructorCallingResolveDuringRunDoesNotDeadlock(t *testing.T) {
+	c := NewContainer()
+	var resolveErr error
+
+	mod := NewModule("app")
+	mod.Provide(FactoryProvider[*Logger]("", Factory[*Logger]{
+		Constructor: func(Injections) (*Logger, error) {
+			_, resolveErr = c.Resolve("anything")
+			return &Logger{}, nil
+		},
+	}, false))
+	c.AddModules(mod)
+	mustRun(t, c)
+
+	expectError(t, resolveErr, ErrContainerNotReady)
+}
+
+func TestContainerPrototypeConstructorCanResolveAfterRun(t *testing.T) {
+	c := NewContainer()
+
+	mod := NewModule("app")
+	mod.Provide(
+		ValueProvider[*Logger]("", &Logger{Prefix: "shared"}, false),
+		FactoryProvider[*UserService]("", Factory[*UserService]{
+			ValueScope: Prototype,
+			Constructor: func(Injections) (*UserService, error) {
+				log, err := Get[*Logger](c, loggerToken)
+				if err != nil {
+					return nil, err
+				}
+				return &UserService{Log: log}, nil
+			},
+		}, false),
+	)
+	c.AddModules(mod)
+	mustRun(t, c)
+
+	service, err := Get[*UserService](c, CreateToken[*UserService]())
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if service.Log.Prefix != "shared" {
+		t.Fatalf("expected shared logger, got %q", service.Log.Prefix)
+	}
+}
+
+func TestContainerSingletonsAreScopedToTheContainer(t *testing.T) {
+	mod := NewModule("app")
+	mod.Provide(FactoryProvider[*Counter]("", Factory[*Counter]{
+		Constructor: func(Injections) (*Counter, error) { return &Counter{}, nil },
+	}, false))
+
+	first, second := NewContainer(), NewContainer()
+	for _, c := range []*Container{first, second} {
+		c.AddModules(mod)
+		mustRun(t, c)
+	}
+
+	a, err := Get[*Counter](first, CreateToken[*Counter]())
+	if err != nil {
+		t.Fatalf("first container: %v", err)
+	}
+	b, err := Get[*Counter](second, CreateToken[*Counter]())
+	if err != nil {
+		t.Fatalf("second container: %v", err)
+	}
+	if a == b {
+		t.Fatal("each container should build its own singleton")
+	}
+}
+
+func TestContainerProviderReturningNilInjectionFailsRun(t *testing.T) {
+	mod := NewModule("app").Provide(nilInjectionProvider{})
+
+	c := NewContainer()
+	c.AddModules(mod)
+	expectError(t, c.Run(), ErrNilInjection)
+}
+
+func TestContainerGlobalModuleHidesNonExportedProviders(t *testing.T) {
+	global := NewModule("global").Global()
+	global.Provide(ValueProvider[*Logger]("", &Logger{Prefix: "private"}, false))
+
+	app := NewModule("app")
+	app.Provide(FactoryProvider[*UserService]("", Factory[*UserService]{
+		Injects:     Inject(loggerToken),
+		Constructor: func(Injections) (*UserService, error) { return &UserService{}, nil },
+	}, false))
+
+	c := NewContainer()
+	c.AddModules(global, app)
+	expectError(t, c.Run(), ErrMissingDependency)
+}
+
+func TestContainerGlobalModuleDoesNotPassOnItsImports(t *testing.T) {
+	hidden := NewModule("hidden").Provide(ValueProvider[*Cache]("", &Cache{}, true))
+	global := NewModule("global").Global().Import(hidden)
+
+	app := NewModule("app")
+	app.Provide(FactoryProvider[*UserService]("", Factory[*UserService]{
+		Injects:     Inject(CreateToken[*Cache]()),
+		Constructor: func(Injections) (*UserService, error) { return &UserService{}, nil },
+	}, false))
+
+	c := NewContainer()
+	c.AddModules(global, app)
+	expectError(t, c.Run(), ErrMissingDependency)
+}
+
+func TestContainerModuleCycleExposesCycleTokens(t *testing.T) {
+	a := NewModule("A")
+	b := NewModule("B")
+	a.Import(b)
+	b.Import(a)
+
+	c := NewContainer()
+	c.AddModules(a)
+	err := c.Run()
+
+	cycleErr, ok := errors.AsType[*CircularInjectionError](err)
+	if !ok {
+		t.Fatalf("expected CircularInjectionError, got %T", err)
+	}
+	expectError(t, err, ErrCircularModule)
+	if want := []Token{"A", "B", "A"}; !slices.Equal(cycleErr.Tokens, want) {
+		t.Fatalf("expected cycle %v, got %v", want, cycleErr.Tokens)
+	}
+}
+
+func TestContainerResolveUnknownModuleNamesIt(t *testing.T) {
+	c := NewContainer()
+	mustRun(t, c)
+
+	_, err := c.Resolve(loggerToken, NewModule("other"))
+	expectError(t, err, ErrUnknownModule)
+	if want := "gioc: module is not registered in the container: other"; err.Error() != want {
+		t.Fatalf("expected %q, got %q", want, err.Error())
+	}
+}
+
+func TestContainerAddModulesDuringRunIsRejected(t *testing.T) {
+	c := NewContainer()
+	var addErr error
+
+	mod := NewModule("app").Provide(FactoryProvider[*Logger]("", Factory[*Logger]{
+		Constructor: func(Injections) (*Logger, error) {
+			addErr = c.AddModules(NewModule("late"))
+			return &Logger{}, nil
+		},
+	}, false))
+	c.AddModules(mod)
+	mustRun(t, c)
+
+	expectError(t, addErr, ErrRegistrationClosed)
 }

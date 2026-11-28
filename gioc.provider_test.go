@@ -2,7 +2,7 @@ package gioc
 
 import "testing"
 
-func TestObjectProvider_CreateReturnsInjection(t *testing.T) {
+func TestValueProviderCreateReturnsInjection(t *testing.T) {
 	db := &Database{DSN: "postgres://localhost"}
 	p := ValueProvider[*Database]("", db, false)
 
@@ -13,40 +13,40 @@ func TestObjectProvider_CreateReturnsInjection(t *testing.T) {
 	if inj.Instance != db {
 		t.Fatal("instance should be the same pointer")
 	}
-	if inj.Token != "Database" {
-		t.Fatalf("expected token Database, got %s", inj.Token)
+	if inj.Token != databaseToken {
+		t.Fatalf("expected token %s, got %s", databaseToken, inj.Token)
 	}
 }
 
-func TestObjectProvider_AutoToken(t *testing.T) {
+func TestValueProviderAutoToken(t *testing.T) {
 	p := ValueProvider[*Logger]("", &Logger{}, false)
-	if p.Token() != "Logger" {
-		t.Fatalf("auto token should be Logger, got %s", p.Token())
+	if p.Token() != loggerToken {
+		t.Fatalf("auto token should be %s, got %s", loggerToken, p.Token())
 	}
 }
 
-func TestObjectProvider_CustomToken(t *testing.T) {
+func TestValueProviderCustomToken(t *testing.T) {
 	p := ValueProvider[*Logger]("my-logger", &Logger{}, false)
 	if p.Token() != "my-logger" {
 		t.Fatalf("expected my-logger, got %s", p.Token())
 	}
 }
 
-func TestObjectProvider_AlwaysSingleton(t *testing.T) {
+func TestValueProviderAlwaysSingleton(t *testing.T) {
 	p := ValueProvider[*Logger]("", &Logger{}, false)
 	if p.Scope() != Singleton {
 		t.Fatal("ValueProvider scope should always be Singleton")
 	}
 }
 
-func TestObjectProvider_NoInjections(t *testing.T) {
+func TestValueProviderNoInjections(t *testing.T) {
 	p := ValueProvider[*Logger]("", &Logger{}, false)
 	if len(p.Injections()) != 0 {
 		t.Fatal("ValueProvider should have no injections")
 	}
 }
 
-func TestObjectProvider_CreateIdempotent(t *testing.T) {
+func TestValueProviderCreateIdempotent(t *testing.T) {
 	db := &Database{DSN: "pg"}
 	p := ValueProvider[*Database]("", db, false)
 
@@ -57,7 +57,7 @@ func TestObjectProvider_CreateIdempotent(t *testing.T) {
 	}
 }
 
-func TestObjectProvider_ExportFlag(t *testing.T) {
+func TestValueProviderExportFlag(t *testing.T) {
 	p1 := ValueProvider[*Logger]("", &Logger{}, true)
 	p2 := ValueProvider[*Logger]("", &Logger{}, false)
 	if !p1.Exportable() {
@@ -68,16 +68,7 @@ func TestObjectProvider_ExportFlag(t *testing.T) {
 	}
 }
 
-func TestObjectProvider_AssignOn(t *testing.T) {
-	mod := NewModule("test")
-	p := ValueProvider[*Logger]("", &Logger{}, false)
-	p.AssignOn(mod)
-	if p.AssignedTo() != mod {
-		t.Fatal("AssignedTo should return the assigned module")
-	}
-}
-
-func TestFactoryProvider_Prototype(t *testing.T) {
+func TestFactoryProviderPrototype(t *testing.T) {
 	calls := 0
 	p := FactoryProvider[*Logger]("", Factory[*Logger]{
 		ValueScope: Prototype,
@@ -103,7 +94,7 @@ func TestFactoryProvider_Prototype(t *testing.T) {
 	}
 }
 
-func TestFactoryProvider_Singleton(t *testing.T) {
+func TestFactoryProviderLeavesSingletonCachingToTheContainer(t *testing.T) {
 	calls := 0
 	p := FactoryProvider[*Logger]("", Factory[*Logger]{
 		ValueScope: Singleton,
@@ -113,34 +104,39 @@ func TestFactoryProvider_Singleton(t *testing.T) {
 		},
 	}, false)
 
-	a, err := p.Create(nil)
-	if err != nil {
+	if _, err := p.Create(nil); err != nil {
 		t.Fatalf("first Create: %v", err)
 	}
-	b, err := p.Create(nil)
-	if err != nil {
+	if _, err := p.Create(nil); err != nil {
 		t.Fatalf("second Create: %v", err)
 	}
-	if calls != 1 {
-		t.Fatalf("factory should be called once for Singleton, got %d", calls)
-	}
-	if a != b {
-		t.Fatal("Singleton should return the same Injection pointer")
+	if calls != 2 {
+		t.Fatalf("Create should call the constructor every time, got %d calls", calls)
 	}
 }
 
-func TestFactoryProvider_AutoToken(t *testing.T) {
+func TestFactoryProviderCopiesInjects(t *testing.T) {
+	injects := Inject("Logger")
+	p := FactoryProvider[*UserService]("", Factory[*UserService]{Injects: injects}, false)
+
+	injects[0] = "Changed"
+	if got := p.Injections(); got[0] != "Logger" {
+		t.Fatalf("expected injects to be copied, got %v", got)
+	}
+}
+
+func TestFactoryProviderAutoToken(t *testing.T) {
 	p := FactoryProvider[*Logger]("", Factory[*Logger]{
 		Constructor: func(deps Injections) (*Logger, error) {
 			return &Logger{}, nil
 		},
 	}, false)
-	if p.Token() != "Logger" {
-		t.Fatalf("auto token should be Logger, got %s", p.Token())
+	if p.Token() != loggerToken {
+		t.Fatalf("auto token should be %s, got %s", loggerToken, p.Token())
 	}
 }
 
-func TestFactoryProvider_CustomToken(t *testing.T) {
+func TestFactoryProviderCustomToken(t *testing.T) {
 	p := FactoryProvider[*Logger]("custom-logger", Factory[*Logger]{
 		Constructor: func(deps Injections) (*Logger, error) {
 			return &Logger{}, nil
@@ -151,7 +147,7 @@ func TestFactoryProvider_CustomToken(t *testing.T) {
 	}
 }
 
-func TestFactoryProvider_CreateAutoTokenWithoutPriorTokenCall(t *testing.T) {
+func TestFactoryProviderSingletonCreateUsesDerivedToken(t *testing.T) {
 	p := FactoryProvider[*Logger]("", Factory[*Logger]{
 		Constructor: func(deps Injections) (*Logger, error) {
 			return &Logger{}, nil
@@ -162,12 +158,12 @@ func TestFactoryProvider_CreateAutoTokenWithoutPriorTokenCall(t *testing.T) {
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	if inj.Token != "Logger" {
-		t.Fatalf("expected token Logger, got %q", inj.Token)
+	if inj.Token != loggerToken {
+		t.Fatalf("expected token %s, got %q", loggerToken, inj.Token)
 	}
 }
 
-func TestFactoryProvider_PrototypeCreateAutoTokenWithoutPriorTokenCall(t *testing.T) {
+func TestFactoryProviderPrototypeCreateUsesDerivedToken(t *testing.T) {
 	p := FactoryProvider[*Logger]("", Factory[*Logger]{
 		ValueScope: Prototype,
 		Constructor: func(deps Injections) (*Logger, error) {
@@ -179,12 +175,12 @@ func TestFactoryProvider_PrototypeCreateAutoTokenWithoutPriorTokenCall(t *testin
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	if inj.Token != "Logger" {
-		t.Fatalf("expected token Logger, got %q", inj.Token)
+	if inj.Token != loggerToken {
+		t.Fatalf("expected token %s, got %q", loggerToken, inj.Token)
 	}
 }
 
-func TestFactoryProvider_InjectionsReturnsInjects(t *testing.T) {
+func TestFactoryProviderInjectionsReturnsInjects(t *testing.T) {
 	p := FactoryProvider[*UserService]("", Factory[*UserService]{
 		Injects: Inject("Logger", "Database"),
 		Constructor: func(deps Injections) (*UserService, error) {
@@ -198,9 +194,9 @@ func TestFactoryProvider_InjectionsReturnsInjects(t *testing.T) {
 	}
 }
 
-func TestFactoryProvider_ReceivesInjections(t *testing.T) {
-	logToken := CreateToken[Logger]()
-	dbToken := CreateToken[Database]()
+func TestFactoryProviderReceivesInjections(t *testing.T) {
+	logToken := CreateToken[*Logger]()
+	dbToken := CreateToken[*Database]()
 
 	p := FactoryProvider[*UserService]("", Factory[*UserService]{
 		Injects: Inject(logToken, dbToken),
@@ -260,7 +256,7 @@ func TestNewFactory(t *testing.T) {
 	}
 }
 
-func TestFactoryProvider_ExportFlag(t *testing.T) {
+func TestFactoryProviderExportFlag(t *testing.T) {
 	p := FactoryProvider[*Logger]("", Factory[*Logger]{
 		Constructor: func(deps Injections) (*Logger, error) { return &Logger{}, nil },
 	}, true)
@@ -269,7 +265,7 @@ func TestFactoryProvider_ExportFlag(t *testing.T) {
 	}
 }
 
-func TestFactoryProvider_ScopeField(t *testing.T) {
+func TestFactoryProviderScopeField(t *testing.T) {
 	p1 := FactoryProvider[*Logger]("", Factory[*Logger]{ValueScope: Singleton}, false)
 	p2 := FactoryProvider[*Logger]("", Factory[*Logger]{ValueScope: Prototype}, false)
 	if p1.Scope() != Singleton {
@@ -280,15 +276,18 @@ func TestFactoryProvider_ScopeField(t *testing.T) {
 	}
 }
 
-func TestFactoryProvider_NilConstructorReturnsError(t *testing.T) {
-	p := FactoryProvider[*Logger]("", Factory[*Logger]{}, false)
+func TestFactoryProviderRequiresConstructor(t *testing.T) {
+	p := FactoryProvider[*Logger]("", Factory[*Logger]{ValueScope: Prototype}, false)
 
-	if _, err := p.Create(nil); err == nil {
-		t.Fatal("expected error for nil constructor")
-	}
+	_, err := p.Create(nil)
+	expectError(t, err, ErrMissingConstructor)
+
+	c := NewContainer()
+	c.AddModules(NewModule("app").Provide(p))
+	expectError(t, c.Run(), ErrMissingConstructor)
 }
 
-func TestValueProvider_InjectSlice(t *testing.T) {
+func TestValueProviderInjectSlice(t *testing.T) {
 	items := []string{"alpha", "beta", "gamma"}
 	sliceToken := "StringSlice"
 
@@ -322,7 +321,7 @@ func TestValueProvider_InjectSlice(t *testing.T) {
 	}
 }
 
-func TestValueProvider_InjectMap(t *testing.T) {
+func TestValueProviderInjectMap(t *testing.T) {
 	table := map[string]int{"x": 1, "y": 2, "z": 3}
 	mapToken := "IntMap"
 
@@ -356,7 +355,7 @@ func TestValueProvider_InjectMap(t *testing.T) {
 	}
 }
 
-func TestFactoryProvider_InjectSlice(t *testing.T) {
+func TestFactoryProviderInjectSlice(t *testing.T) {
 	sliceToken := "StringSlice"
 
 	var received []string
@@ -395,7 +394,7 @@ func TestFactoryProvider_InjectSlice(t *testing.T) {
 	}
 }
 
-func TestFactoryProvider_InjectMap(t *testing.T) {
+func TestFactoryProviderInjectMap(t *testing.T) {
 	mapToken := "IntMap"
 
 	var received map[string]int
@@ -434,7 +433,7 @@ func TestFactoryProvider_InjectMap(t *testing.T) {
 	}
 }
 
-func TestValueProvider_SharedSliceStateBetweenConsumers(t *testing.T) {
+func TestValueProviderSharedSliceStateBetweenConsumers(t *testing.T) {
 	items := []string{"initial"}
 	sliceToken := "SharedSlice"
 
@@ -471,7 +470,7 @@ func TestValueProvider_SharedSliceStateBetweenConsumers(t *testing.T) {
 	}
 }
 
-func TestValueProvider_SharedMapStateBetweenConsumers(t *testing.T) {
+func TestValueProviderSharedMapStateBetweenConsumers(t *testing.T) {
 	table := map[string]int{"key": 1}
 	mapToken := "SharedMap"
 

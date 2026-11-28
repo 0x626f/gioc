@@ -21,10 +21,11 @@ gioc organises dependencies into **modules**, resolves the full dependency graph
 go get github.com/0x626f/gioc
 ```
 
-Releases are tagged with semantic versioning. Pin a release with:
+Releases are tagged with semantic versioning; before v1, a minor version may
+break the API. Pin a release tag (see the repository tags) with:
 
 ```bash
-go get github.com/0x626f/gioc@v0.1.0
+go get github.com/0x626f/gioc@vX.Y.Z
 ```
 
 ---
@@ -33,11 +34,11 @@ go get github.com/0x626f/gioc@v0.1.0
 
 | Concept | Description |
 |---|---|
-| **Token** | A string that uniquely identifies a provider within a module. Derived automatically from the type name or set explicitly. |
+| **Token** | A string that uniquely identifies a provider within a module. Derived automatically from the package-qualified type or set explicitly. |
 | **Provider** | Describes how to create one dependency — either a pre-built value (`ValueProvider`) or a constructor function (`FactoryProvider`). |
 | **Module** | Groups related providers. A module can import other modules to access their providers. |
-| **Container** | Holds all modules, validates the graph, and instantiates everything on `Run`. |
-| **Scope** | `Singleton` (one shared instance) or `Prototype` (new instance per consumer). |
+| **Container** | Holds all modules, validates the graph, and creates every singleton on `Run`. |
+| **Scope** | `Singleton` (one shared instance per container) or `Prototype` (new instance per consumer). |
 
 ---
 
@@ -48,6 +49,7 @@ package main
 
 import (
     "fmt"
+
     "github.com/0x626f/gioc"
 )
 
@@ -94,7 +96,7 @@ func main() {
         panic(err)
     }
 
-    app, err := gioc.Get[*App](c, "App", mod)
+    app, err := gioc.Get[*App](c, gioc.CreateToken[*App](), mod)
     if err != nil {
         panic(err)
     }
@@ -120,7 +122,7 @@ gioc.ValueProvider[*Config]("", &Config{DSN: "..."}, true)
 
 ### FactoryProvider
 
-Constructs the instance via a function. Supports both `Singleton` and `Prototype` scopes.
+Constructs the instance with a `Constructor[T]`, a `func(gioc.Injections) (T, error)`. The constructor is required: a factory without one makes `Run` fail with `ErrMissingConstructor`. Supports both `Singleton` and `Prototype` scopes.
 
 ```go
 gioc.FactoryProvider[*Service]("", gioc.Factory[*Service]{
@@ -150,12 +152,21 @@ factory := gioc.NewFactory[*Service](
 
 ### Token auto-derivation
 
-When the token argument is an empty string, it is derived from the type name:
+When the token argument is an empty string, it is derived from the type with
+`CreateToken`. The token is package-qualified, so same-named types in different
+packages don't collide, and `T` and `*T` get distinct tokens. `T` must be a named
+struct or a pointer to one:
 
 ```go
-gioc.CreateToken[*MyService]() // → "MyService"
-gioc.CreateToken[MyService]()  // → "MyService"
+gioc.CreateToken[*MyService]() // → "*example.com/app.MyService"
+gioc.CreateToken[MyService]()  // → "example.com/app.MyService"
 ```
+
+Resolve a derived token with the same type the provider was declared with:
+`ValueProvider[*Logger]("", …)` is found by `CreateToken[*Logger]()`.
+
+A module accepts each token once: providing a second provider with the same
+token, or one provider in two modules, makes `Run` fail.
 
 ---
 
@@ -171,9 +182,9 @@ appMod := gioc.NewModule("app")
 appMod.Import(infraMod)   // providers of infraMod are visible here
 appMod.Provide(
     gioc.FactoryProvider[*Service]("", gioc.Factory[*Service]{
-        Injects: gioc.Inject(gioc.CreateToken[Logger]()),
+        Injects: gioc.Inject(gioc.CreateToken[*Logger]()),
         Constructor: func(deps gioc.Injections) (*Service, error) {
-            log, _ := gioc.Resolve[*Logger](gioc.CreateToken[Logger](), deps)
+            log, _ := gioc.Resolve[*Logger](gioc.CreateToken[*Logger](), deps)
             return &Service{Log: log}, nil
         },
     }, false),
@@ -182,17 +193,17 @@ appMod.Provide(
 
 ### Global modules
 
-Mark a module as global to make its providers available to every other module in the container — no explicit `Import` call needed.
+Mark a module as global to make its **exported** providers available to every other module in the container — no explicit `Import` call needed. Non-exported providers stay visible only inside the global module, and a global module does not pass on the providers of its own imports.
 
 ```go
 sharedMod := gioc.NewModule("shared").Global()
-sharedMod.Provide(gioc.ValueProvider[*Logger]("", &Logger{}, false))
+sharedMod.Provide(gioc.ValueProvider[*Logger]("", &Logger{}, true)) // exported
 
 appMod := gioc.NewModule("app") // no Import(sharedMod) required
 appMod.Provide(gioc.FactoryProvider[*Service]("", gioc.Factory[*Service]{
-    Injects: gioc.Inject(gioc.CreateToken[Logger]()),
+    Injects: gioc.Inject(gioc.CreateToken[*Logger]()),
     Constructor: func(deps gioc.Injections) (*Service, error) {
-        log, _ := gioc.Resolve[*Logger](gioc.CreateToken[Logger](), deps)
+        log, _ := gioc.Resolve[*Logger](gioc.CreateToken[*Logger](), deps)
         return &Service{Log: log}, nil
     },
 }, false))
@@ -202,7 +213,7 @@ c.AddModules(sharedMod, appMod) // sharedMod's Logger is injected into appMod au
 c.Run()
 ```
 
-Global modules are initialised before regular modules, so their singletons are ready when the rest of the container starts up. If the same token is registered both locally and in a global module, the local provider takes priority.
+Lookup order for a module is: its own providers, then the exported providers of its direct imports, then the exported providers of each global module. A dependency is always created before the providers that inject it.
 
 ### Chaining
 
@@ -239,9 +250,16 @@ Constructor: func(deps gioc.Injections) (*Service, error) {
 },
 ```
 
-### Container.Resolve — fetch a raw provider after Run
+### Container.Resolve — fetch an Injection after Run
 
-Singleton providers return the instance created during `Run`; prototype providers create a fresh instance for each call.
+Singleton providers return the instance created during `Run`; prototype providers create a fresh instance for each call and are never created by `Run` itself. The modules passed must be registered with the container (directly or through imports). During `Run`, or after a failed `Run`, `Resolve` returns `ErrContainerNotReady`, wrapping the failure when there is one.
+
+### Lifecycle rules
+
+- Build every module and register it with `AddModules` before calling `Run`; `AddModules` after `Run` has started returns `ErrRegistrationClosed`.
+- Don't change modules (`Provide`, `Import`, `Global`) after `Run`.
+- Constructors must not call `Run`. They may call `Resolve`/`Get`, which return `ErrContainerNotReady` during `Run`.
+- After a successful `Run`, `Resolve` and `Get` are safe for concurrent use.
 
 ```go
 inj, err := c.Resolve("Database", appMod)
@@ -266,17 +284,16 @@ if err != nil {
 
 ```go
 Constructor: func(deps gioc.Injections) (*Service, error) {
-    gioc.Require(deps, "Logger", "Database") // panics if either is missing
+    deps.Require("Logger", "Database") // panics if either is missing
     ...
 },
 ```
 
-`Injections` also exposes methods for non-generic lookup and validation:
+`Injections` also exposes methods for non-generic lookup:
 
 ```go
 instance, err := deps.Resolve("Logger")
 required := deps.MustResolve("Database")
-deps.Require("Logger", "Database")
 ```
 
 ---
@@ -284,10 +301,10 @@ deps.Require("Logger", "Database")
 ## Scopes
 
 ```go
-// Singleton — one instance shared across all consumers
+// Singleton — one instance per container, shared across all consumers
 gioc.Factory[*Pool]{ValueScope: gioc.Singleton, Constructor: ...}
 
-// Prototype — new instance created for every consumer
+// Prototype — new instance created for every consumer; Run doesn't create one
 gioc.Factory[*Request]{ValueScope: gioc.Prototype, Constructor: ...}
 ```
 
@@ -295,25 +312,38 @@ gioc.Factory[*Request]{ValueScope: gioc.Prototype, Constructor: ...}
 
 ## Error handling
 
-`Run` returns typed errors that can be inspected:
+Every error wraps a sentinel, so match with `errors.Is`. Constructor errors are
+wrapped with the provider token and keep their identity.
 
 ```go
 if err := c.Run(); err != nil {
-    var cycleErr *gioc.CircularInjectionError
-    var depErr   *gioc.DependencyError
     switch {
-    case errors.As(err, &cycleErr):
-        log.Fatalf("cycle detected: %v", cycleErr)
-    case errors.As(err, &depErr):
-        log.Fatalf("missing dependency: %v", depErr)
+    case errors.Is(err, gioc.ErrCircularDependency), errors.Is(err, gioc.ErrCircularModule):
+        cycle, _ := errors.AsType[*gioc.CircularInjectionError](err)
+        log.Fatalf("cycle detected: %v", cycle.Tokens)
+    case errors.Is(err, gioc.ErrMissingDependency):
+        log.Fatalf("missing dependency: %v", err)
     }
 }
 ```
 
-| Error type | Cause |
+| Error | Cause |
 |---|---|
-| `CircularInjectionError` | A cycle was found in the module import graph or the provider dependency graph. |
-| `DependencyError` | A required token is not registered, a constructor returned an error, or an `Injection` could not be cast to the expected type. |
+| `ErrCircularModule`, `ErrCircularDependency` | A cycle in the module import graph or the provider dependency graph. The error is a `*CircularInjectionError` whose `Tokens` start and end with the same node. |
+| `ErrMissingDependency` | A provider injects a token that isn't visible from its module. |
+| `ErrDuplicateModule`, `ErrDuplicateProvider`, `ErrProviderAlreadyAssigned` | A module token, a provider token within a module, or a provider instance is registered twice. |
+| `ErrNilModule`, `ErrNilProvider`, `ErrNilInjection` | A nil module or provider (including a typed nil pointer) was registered, or a provider created a nil `*Injection`. |
+| `ErrMissingConstructor` | A `Factory` has no `Constructor`; reported by `Run`. |
+| `ErrContainerNotReady`, `ErrRegistrationClosed`, `ErrUnknownModule` | `Resolve` before a successful `Run`, `AddModules` after `Run`, or `Resolve` with a module the container doesn't know. |
+| `ErrProviderNotFound` | `Resolve` found no provider for the token. |
+| `ErrMissingInjection`, `ErrInvalidInjectionType` | A constructor resolved a token that isn't in its `Injections`, or with the wrong type. |
+| `ErrInvalidTokenType` | `CreateToken`, or `ValueProvider`/`FactoryProvider` with an empty token, panics for a type that isn't a named struct or a pointer to one. |
+
+---
+
+## Custom providers
+
+Anything implementing `IProvider` can be registered. The container uses providers as map keys, so implement it on a pointer type, and keep `Token`, `Injections`, `Exportable` and `Scope` stable for the provider's lifetime. The container caches `Singleton` results itself, so `Create` need not.
 
 ---
 
@@ -335,7 +365,7 @@ const (
 // infrastructure module — global, AppConfig is visible to all modules automatically
 infraMod := gioc.NewModule("infra").Global()
 infraMod.Provide(
-    gioc.ValueProvider[*AppConfig](tokenConfig, &AppConfig{DSN: "postgres://prod"}, false),
+    gioc.ValueProvider[*AppConfig](tokenConfig, &AppConfig{DSN: "postgres://prod"}, true),
 )
 
 // services module — no Import needed; AppConfig comes from the global infra module
@@ -379,15 +409,14 @@ if err := c.Run(); err != nil {
 ```text
 github.com/0x626f/gioc
 ├── gioc.container.go  # Container, NewContainer, Get
-├── gioc.errors.go  # CircularInjectionError, DependencyError
-├── gioc.graph.go  # dependency-graph depth-first traversal and cycle detection
+├── gioc.errors.go  # CircularInjectionError and error constructors
+├── gioc.graph.go  # depth-first graph walk with cycle detection
 ├── gioc.injection.go  # Injection, Injections, Inject, Resolve, …
 ├── gioc.module.go  # Module, NewModule
 ├── gioc.provider.go  # IProvider, ValueProviderInjection, ValueProvider, Factory, …
 ├── gioc.token.go  # CreateToken
-└── gioc.types.go  # Token, Tokenized, NewToken, Scope
+└── gioc.types.go  # Token, Tokenized, Scope, sentinel errors
 ```
 
-Tests mirror their production filenames (`<file>_test.go`). Shared fakes live in
-`*.fixtures_test.go`; suites that need live infrastructure use `*.integration_test.go`
-and skip without their environment variables. Agents follow [AGENTS.md](AGENTS.md).
+Tests mirror their production filenames (`<file>_test.go`); shared fakes live in
+`gioc.fixtures_test.go`. Agents follow [AGENTS.md](AGENTS.md).

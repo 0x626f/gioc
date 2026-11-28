@@ -1,22 +1,21 @@
 package gioc
 
-// Module groups providers and imports.
+import "errors"
+
+// Module groups providers and imports. Registration errors are collected and
+// reported by Container.Run. A module must not be changed after Run.
 type Module struct {
 	token     Token
 	global    bool
 	imports   []*Module
-	exports   map[Token]struct{}
-	providers map[Token]IProvider
+	providers []IProvider
+	byToken   map[Token]IProvider
 	err       error
 }
 
 // NewModule returns an empty module with token.
 func NewModule(token Token) *Module {
-	return &Module{
-		token:     token,
-		exports:   make(map[Token]struct{}),
-		providers: make(map[Token]IProvider),
-	}
+	return &Module{token: token}
 }
 
 // Token returns the module token.
@@ -24,7 +23,8 @@ func (module *Module) Token() Token {
 	return module.token
 }
 
-// Global makes this module visible to all modules.
+// Global makes this module's exported providers visible to every module in
+// the container without an import. Its imports are not passed on.
 func (module *Module) Global() *Module {
 	module.global = true
 	return module
@@ -32,61 +32,63 @@ func (module *Module) Global() *Module {
 
 // Import makes exported providers from modules visible here.
 func (module *Module) Import(modules ...*Module) *Module {
-	module.imports = append(module.imports, modules...)
+	for _, imported := range modules {
+		if imported == nil {
+			module.fail(ErrNilModule)
+			continue
+		}
+		module.imports = append(module.imports, imported)
+	}
 	return module
 }
 
-// Provide registers providers on this module.
+// Provide registers providers on this module. A token may be provided once
+// per module.
 func (module *Module) Provide(providers ...IProvider) *Module {
 	for _, provider := range providers {
-		if provider == nil {
-			module.err = nilProvider()
+		if err := validateProvider(provider); err != nil {
+			module.fail(err)
 			continue
 		}
 
 		token := provider.Token()
-		if assigned := provider.AssignedTo(); assigned != nil && assigned != module {
-			module.err = providerAlreadyAssigned(token, assigned.Token(), module.Token())
+		if _, ok := module.byToken[token]; ok {
+			module.fail(duplicateProvider(token))
 			continue
 		}
 
-		if provider.Exportable() {
-			module.exports[token] = struct{}{}
-		} else {
-			delete(module.exports, token)
+		if module.byToken == nil {
+			module.byToken = make(map[Token]IProvider)
 		}
-		module.providers[token] = provider
-		provider.AssignOn(module)
+		module.byToken[token] = provider
+		module.providers = append(module.providers, provider)
 	}
 	return module
 }
 
-// lookup searches for a provider by token, checking the module's own
-// providers first and then the providers of each directly imported module.
-// It does not perform transitive (grandparent) import resolution.
+func (module *Module) fail(err error) {
+	module.err = errors.Join(module.err, inModule(module.token, err))
+}
+
+// lookup searches the module's own providers, then the exported providers of
+// each direct import. It does not resolve transitive imports.
 func (module *Module) lookup(token Token) IProvider {
-	if provider, ok := module.providers[token]; ok {
+	if provider, ok := module.byToken[token]; ok {
 		return provider
 	}
 
-	for _, imp := range module.imports {
-		if provider, ok := imp.providers[token]; ok {
-			if _, exp := imp.exports[token]; exp {
-				return provider
-			}
+	for _, imported := range module.imports {
+		if provider := imported.exported(token); provider != nil {
+			return provider
 		}
 	}
-
 	return nil
 }
 
-// providerList returns all providers registered in this module as a slice.
-func (module *Module) providerList() []IProvider {
-	providers := make([]IProvider, len(module.providers))
-	index := 0
-	for _, provider := range module.providers {
-		providers[index] = provider
-		index++
+// exported returns the module's own provider for token when it is exported.
+func (module *Module) exported(token Token) IProvider {
+	if provider, ok := module.byToken[token]; ok && provider.Exportable() {
+		return provider
 	}
-	return providers
+	return nil
 }

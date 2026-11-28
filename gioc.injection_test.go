@@ -1,26 +1,12 @@
 package gioc
 
 import (
+	"errors"
 	"strings"
 	"testing"
 )
 
-func TestDerive_HappyPath(t *testing.T) {
-	injections := []*Injection{
-		{Token: "Database", Instance: &Database{DSN: "pg"}},
-		{Token: "Logger", Instance: &Logger{Prefix: "x"}},
-	}
-
-	db, err := Resolve[*Database]("Database", injections)
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	if db.DSN != "pg" {
-		t.Fatalf("expected DSN pg, got %s", db.DSN)
-	}
-}
-
-func TestDerive_SecondElement(t *testing.T) {
+func TestResolveFindsLaterEntry(t *testing.T) {
 	injections := []*Injection{
 		{Token: "A", Instance: &Logger{Prefix: "a"}},
 		{Token: "B", Instance: &Logger{Prefix: "b"}},
@@ -34,42 +20,36 @@ func TestDerive_SecondElement(t *testing.T) {
 	}
 }
 
-func TestDerive_NotFound(t *testing.T) {
+func TestResolveReportsMissingToken(t *testing.T) {
 	_, err := Resolve[*Database]("Missing", nil)
-	if err == nil {
-		t.Fatal("expected error for missing injection")
-	}
+	expectError(t, err, ErrMissingInjection)
 }
 
-func TestDerive_WrongType(t *testing.T) {
-	injections := []*Injection{
-		{Token: "Database", Instance: "not a database"},
-	}
-	_, err := Resolve[*Database]("Database", injections)
-	if err == nil {
-		t.Fatal("expected error for wrong type")
-	}
-}
-
-func TestDerive_EmptySlice(t *testing.T) {
+func TestResolveReportsMissingTokenInEmptyInjections(t *testing.T) {
 	_, err := Resolve[*Database]("X", []*Injection{})
-	if err == nil {
-		t.Fatal("expected error for empty injections")
-	}
+	expectError(t, err, ErrMissingInjection)
 }
 
-func TestDerive_NilInjectionReturnsError(t *testing.T) {
-	_, err := Resolve[*Database]("Database", []*Injection{nil})
-	if err == nil {
-		t.Fatal("expected error for nil injection")
+func TestResolveSkipsNilEntries(t *testing.T) {
+	injections := Injections{nil, {Token: "Database", Instance: &Database{DSN: "pg"}}}
+
+	db, err := Resolve[*Database]("Database", injections)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
 	}
+	if db.DSN != "pg" {
+		t.Fatalf("expected DSN pg, got %s", db.DSN)
+	}
+
+	_, err = Resolve[*Database]("Missing", Injections{nil})
+	expectError(t, err, ErrMissingInjection)
 }
 
 // ---------------------------------------------------------------------------
 // Resolve helper
 // ---------------------------------------------------------------------------
 
-func TestResolve_HappyPath(t *testing.T) {
+func TestResolveHappyPath(t *testing.T) {
 	inj := &Injection{Token: "Logger", Instance: &Logger{Prefix: "ok"}}
 	log, err := Resolve[*Logger]("Logger", Injections{inj})
 	if err != nil {
@@ -80,7 +60,7 @@ func TestResolve_HappyPath(t *testing.T) {
 	}
 }
 
-func TestResolve_WrongType(t *testing.T) {
+func TestResolveWrongType(t *testing.T) {
 	inj := &Injection{Token: "Logger", Instance: "not-a-logger"}
 	_, err := Resolve[*Logger]("Logger", Injections{inj})
 	if err == nil {
@@ -88,14 +68,7 @@ func TestResolve_WrongType(t *testing.T) {
 	}
 }
 
-func TestResolve_NilInjectionReturnsError(t *testing.T) {
-	_, err := Resolve[*Logger]("Logger", Injections{nil})
-	if err == nil {
-		t.Fatal("expected error for nil injection")
-	}
-}
-
-func TestResolve_NilInstanceWrongTypeReturnsError(t *testing.T) {
+func TestResolveNilInstanceWrongTypeReturnsError(t *testing.T) {
 	inj := &Injection{Token: "Logger", Instance: nil}
 	_, err := Resolve[*Logger]("Logger", Injections{inj})
 	if err == nil {
@@ -103,7 +76,7 @@ func TestResolve_NilInstanceWrongTypeReturnsError(t *testing.T) {
 	}
 }
 
-func TestResolve_Interface(t *testing.T) {
+func TestResolveStandardLibraryPointer(t *testing.T) {
 	var w strings.Builder
 	w.WriteString("hello")
 	inj := &Injection{Token: "Builder", Instance: &w}
@@ -116,21 +89,7 @@ func TestResolve_Interface(t *testing.T) {
 	}
 }
 
-func TestResolve_FromInjections(t *testing.T) {
-	injections := Injections{
-		{Token: "Logger", Instance: &Logger{Prefix: "ok"}},
-	}
-
-	log, err := Resolve[*Logger]("Logger", injections)
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	if log.Prefix != "ok" {
-		t.Fatalf("expected prefix ok, got %s", log.Prefix)
-	}
-}
-
-func TestInjections_Resolve(t *testing.T) {
+func TestInjectionsResolve(t *testing.T) {
 	want := &Logger{}
 	injections := Injections{{Token: "Logger", Instance: want}}
 
@@ -143,7 +102,7 @@ func TestInjections_Resolve(t *testing.T) {
 	}
 }
 
-func TestInjections_ResolveMissingTokenReportsScopeTokens(t *testing.T) {
+func TestInjectionsResolveMissingTokenReportsScopeTokens(t *testing.T) {
 	injections := Injections{
 		{Token: "Logger", Instance: &Logger{}},
 		{Token: "Database", Instance: &Database{}},
@@ -154,8 +113,9 @@ func TestInjections_ResolveMissingTokenReportsScopeTokens(t *testing.T) {
 		t.Fatal("expected missing injection error")
 	}
 
+	expectError(t, err, ErrMissingInjection)
 	msg := err.Error()
-	if !strings.Contains(msg, "injection Cache is missing in the scope: [Logger Database]") {
+	if !strings.Contains(msg, "Cache is not in the scope [Logger Database]") {
 		t.Fatalf("expected scope tokens in error, got %q", msg)
 	}
 	if strings.Contains(msg, "0x") {
@@ -163,7 +123,7 @@ func TestInjections_ResolveMissingTokenReportsScopeTokens(t *testing.T) {
 	}
 }
 
-func TestMustResolve_HappyPath(t *testing.T) {
+func TestMustResolveHappyPath(t *testing.T) {
 	injections := Injections{
 		{Token: "Logger", Instance: &Logger{Prefix: "ok"}},
 	}
@@ -174,21 +134,11 @@ func TestMustResolve_HappyPath(t *testing.T) {
 	}
 }
 
-func TestMustResolve_PanicsOnError(t *testing.T) {
-	defer func() {
-		r := recover()
-		if r == nil {
-			t.Fatal("expected panic for missing token")
-		}
-		if _, ok := r.(*DependencyError); !ok {
-			t.Fatalf("expected DependencyError panic, got %T", r)
-		}
-	}()
-
-	MustResolve[*Logger]("Logger", nil)
+func TestMustResolvePanicsOnError(t *testing.T) {
+	expectPanic(t, ErrMissingInjection, func() { MustResolve[*Logger]("Logger", nil) })
 }
 
-func TestInjections_MustResolve(t *testing.T) {
+func TestInjectionsMustResolve(t *testing.T) {
 	want := &Logger{}
 	injections := Injections{{Token: "Logger", Instance: want}}
 
@@ -198,46 +148,31 @@ func TestInjections_MustResolve(t *testing.T) {
 	}
 }
 
-func TestInjections_MustResolvePanicsOnError(t *testing.T) {
-	defer func() {
-		r := recover()
-		if r == nil {
-			t.Fatal("expected panic for missing token")
-		}
-		if _, ok := r.(*DependencyError); !ok {
-			t.Fatalf("expected DependencyError panic, got %T", r)
-		}
-	}()
-
-	Injections(nil).MustResolve("Logger")
+func TestInjectionsMustResolvePanicsOnError(t *testing.T) {
+	expectPanic(t, ErrMissingInjection, func() { Injections(nil).MustResolve("Logger") })
 }
 
 // ---------------------------------------------------------------------------
 // Require helper
 // ---------------------------------------------------------------------------
 
-func TestRequire_AllPresent(t *testing.T) {
-	injections := []*Injection{
+func TestRequireAllPresent(t *testing.T) {
+	injections := Injections{
 		{Token: "Logger", Instance: &Logger{}},
 		{Token: "Database", Instance: &Database{}},
 	}
 	// should not panic
-	Require(injections, "Logger", "Database")
+	injections.Require("Logger", "Database")
 }
 
-func TestRequire_MissingToken_Panics(t *testing.T) {
-	injections := []*Injection{
+func TestRequireMissingTokenPanics(t *testing.T) {
+	injections := Injections{
 		{Token: "Logger", Instance: &Logger{}},
 	}
-	defer func() {
-		if r := recover(); r == nil {
-			t.Fatal("expected panic for missing token")
-		}
-	}()
-	Require(injections, "Logger", "Database")
+	expectPanic(t, ErrMissingInjection, func() { injections.Require("Logger", "Database") })
 }
 
-func TestRequire_MissingTokenReportsScopeTokens(t *testing.T) {
+func TestRequireMissingTokenReportsScopeTokens(t *testing.T) {
 	injections := Injections{
 		{Token: "Logger", Instance: &Logger{}},
 		{Token: "Database", Instance: &Database{}},
@@ -245,16 +180,13 @@ func TestRequire_MissingTokenReportsScopeTokens(t *testing.T) {
 
 	defer func() {
 		r := recover()
-		if r == nil {
-			t.Fatal("expected panic for missing token")
-		}
-		err, ok := r.(*DependencyError)
-		if !ok {
-			t.Fatalf("expected DependencyError panic, got %T", r)
+		err, ok := r.(error)
+		if !ok || !errors.Is(err, ErrMissingInjection) {
+			t.Fatalf("expected ErrMissingInjection panic, got %v", r)
 		}
 
 		msg := err.Error()
-		if !strings.Contains(msg, "injection Cache is missing in the scope: [Logger Database]") {
+		if !strings.Contains(msg, "Cache is not in the scope [Logger Database]") {
 			t.Fatalf("expected scope tokens in error, got %q", msg)
 		}
 		if strings.Contains(msg, "0x") {
@@ -265,35 +197,20 @@ func TestRequire_MissingTokenReportsScopeTokens(t *testing.T) {
 	injections.Require("Logger", "Cache")
 }
 
-func TestRequire_EmptyInjections_Panics(t *testing.T) {
-	defer func() {
-		if r := recover(); r == nil {
-			t.Fatal("expected panic when injections are empty")
-		}
-	}()
-	Require(nil, "Logger")
+func TestRequireEmptyInjectionsPanics(t *testing.T) {
+	expectPanic(t, ErrMissingInjection, func() { Injections(nil).Require("Logger") })
 }
 
-func TestRequire_NilInjection_PanicsWithDependencyError(t *testing.T) {
-	defer func() {
-		r := recover()
-		if r == nil {
-			t.Fatal("expected panic for nil injection")
-		}
-		if _, ok := r.(*DependencyError); !ok {
-			t.Fatalf("expected DependencyError panic, got %T", r)
-		}
-	}()
-
-	Require([]*Injection{nil}, "Logger")
+func TestRequireSkipsNilEntries(t *testing.T) {
+	expectPanic(t, ErrMissingInjection, func() { Injections{nil}.Require("Logger") })
 }
 
-func TestRequire_NoTokens_NoOp(t *testing.T) {
+func TestRequireNoTokensNoOp(t *testing.T) {
 	// zero required tokens — must not panic even with empty injections
-	Require(nil)
+	Injections(nil).Require()
 }
 
-func TestInjections_Require(t *testing.T) {
+func TestInjectionsRequire(t *testing.T) {
 	injections := Injections{
 		{Token: "Logger", Instance: &Logger{}},
 	}

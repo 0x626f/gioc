@@ -6,43 +6,39 @@ import "testing"
 // CreateToken
 // ---------------------------------------------------------------------------
 
-func TestCreateToken_PointerToStruct(t *testing.T) {
+func TestCreateTokenPointerToStruct(t *testing.T) {
 	token := CreateToken[*Logger]()
-	if token != "Logger" {
-		t.Fatalf("expected Logger, got %s", token)
+	if token != loggerToken {
+		t.Fatalf("expected %s, got %s", loggerToken, token)
 	}
 }
 
-func TestCreateToken_BareStruct(t *testing.T) {
+func TestCreateTokenBareStruct(t *testing.T) {
 	token := CreateToken[Logger]()
-	if token != "Logger" {
-		t.Fatalf("expected Logger, got %s", token)
+	if token != "github.com/0x626f/gioc.Logger" {
+		t.Fatalf("expected github.com/0x626f/gioc.Logger, got %s", token)
 	}
 }
 
-func TestCreateToken_InvalidType_Panics(t *testing.T) {
-	defer func() {
-		if r := recover(); r == nil {
-			t.Fatal("expected panic for non-struct pointer type")
-		}
-	}()
-	CreateToken[*string]()
+func TestCreateTokenRejectsTypesThatAreNotNamedStructs(t *testing.T) {
+	tests := []struct {
+		name   string
+		create func() Token
+	}{
+		{"pointer to string", CreateToken[*string]},
+		{"int", CreateToken[int]},
+		{"interface", CreateToken[error]},
+		{"anonymous struct", CreateToken[struct{ Name string }]},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			expectPanic(t, ErrInvalidTokenType, func() { test.create() })
+		})
+	}
 }
 
-func TestCreateToken_NonStructValue_Panics(t *testing.T) {
-	defer func() {
-		if r := recover(); r == nil {
-			t.Fatal("expected panic for non-struct value type")
-		}
-	}()
-	CreateToken[int]()
-}
-
-func TestCreateToken_InterfaceType_Panics(t *testing.T) {
-	defer func() {
-		if r := recover(); r == nil {
-			t.Fatal("expected panic for interface type")
-		}
-	}()
-	CreateToken[error]()
+func TestCreateTokenDistinguishesPointerAndValue(t *testing.T) {
+	if CreateToken[Logger]() == CreateToken[*Logger]() {
+		t.Fatalf("expected distinct tokens, both are %s", CreateToken[Logger]())
+	}
 }
